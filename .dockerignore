@@ -1,0 +1,7 @@
+.git
+data
+web/node_modules
+web/dist*
+tools/avatars/node_modules
+**/__pycache__
+.env

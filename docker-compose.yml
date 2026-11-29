@@ -1,0 +1,21 @@
+# Couchside — `docker compose up -d`, then open http://<this server>:8484 and follow the setup wizard
+# (the setup code is in `docker compose logs couchside`).
+services:
+  couchside:
+    image: couchside
+    build: .
+    container_name: couchside
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    # Same user as the folders below (data must be writable). `id -u` / `id -g` on the host.
+    user: "1000:1000"
+    volumes:
+      - ./data:/data
+      # Optional, read-only:
+      # - free disk space on the home page and in Administration → Storage:
+      # - /path/to/your/media:/media:ro
+      # - the full watch history (series deleted from the server included), Jellyfin 10.11+:
+      # - /path/to/jellyfin/config/data:/jellyfin-data:ro
+    # Optional: everything the wizard asks can come from a .env file instead (see .env.example).
+    # env_file: .env

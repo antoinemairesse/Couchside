@@ -1,0 +1,1 @@
+{ "private": true, "type": "module", "dependencies": { "@dicebear/core": "9.2.2", "@dicebear/collection": "9.2.2", "sharp": "0.33.5" } }

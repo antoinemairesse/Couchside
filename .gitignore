@@ -1,0 +1,11 @@
+# runtime data (config.json holds API keys)
+/data/
+.env
+# python
+__pycache__/
+*.pyc
+.venv/
+# web
+web/node_modules/
+web/dist*/
+tools/avatars/node_modules/
