@@ -2,7 +2,7 @@
 // requests weigh on the server. The admin can look at every profile (Administration → Stats links here with ?user=).
 // Data: api/couchside/stats.py (Jellyfin's Playback Reporting plugin).
 import { useEffect, useState } from 'react'
-import { Api, friendly, image, session } from '../api'
+import { Api, friendly, gigabytes, image, session } from '../api'
 import type { Stats, StatsOverview, StatsPeriod, StatsTitle } from '../types'
 import { ErrorBox, FilterMenu, Loading } from '../components/ui'
 import { go } from '../router'
@@ -19,7 +19,8 @@ function fmtHours(h: number): string {
   if (h < 1) return `${Math.max(1, Math.round(h * 60))} min`
   return `${h >= 20 ? Math.round(h) : decimal(h, h % 1 ? 1 : 0)} h`
 }
-const fmtGb = (gb: number) => gb >= 1000 ? `${decimal(gb / 1000)} TB` : `${Math.round(gb)} GB`
+// The API counts in gigabytes; gigabytes() takes bytes and writes the units in the interface language (Go / To).
+const fmtGb = (gb: number) => gigabytes(gb * 1e9)
 const dayLabel = (iso: string, opts: Intl.DateTimeFormatOptions) => new Date(iso + 'T12:00:00').toLocaleDateString(locale(), opts)
 
 /** The activity bars: one per day over 30 days, else one per month (empty days / months count as 0). */
@@ -189,7 +190,12 @@ export function StatsOverviewPane() {
   const [period, setPeriod] = useState<StatsPeriod>(lastPeriod)
   const [o, setO] = useState<StatsOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => { setO(null); Api.statsOverview(period).then(setO).catch(e => setError(friendly(e))) }, [period])
+  useEffect(() => {
+    let alive = true        // a quick period change: only the last period's answer
+    setO(null)
+    Api.statsOverview(period).then(x => alive && setO(x)).catch(e => alive && setError(friendly(e)))
+    return () => { alive = false }
+  }, [period])
   if (error && !o) return <ErrorBox message={error} />
   return (
     <div className="stats">

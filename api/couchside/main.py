@@ -1,22 +1,24 @@
 """Couchside."""
 from __future__ import annotations
 
-import json
 import logging
 import mimetypes
 import os
 import re
+import secrets
+import time
 from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import accounts, catalog, config, setup, extras, features, imdb, letterboxd, library, movielens, trakt, notify, party, load, quality, requests, seasons, stats, store, subtitles, tmdb, users
+from .cache import cache
 from .clients import Clients, Upstream
 from .i18n import t
 
@@ -28,8 +30,7 @@ state: dict = {"tasks": []}
 async def boot() -> None:
     """Start everything that needs the services (at start-up once configured, and after the wizard saves)."""
     import asyncio
-    from . import art, sagas, stale, tmdb
-    from .cache import cache
+    from . import art, sagas, stale
     cache.invalidate(lambda k: True)
     tmdb.LANG = settings.language
     library.SETTINGS, library.DEFAULT = settings, settings.default_version
@@ -40,7 +41,7 @@ async def boot() -> None:
     imdb.start(settings.data_dir)       # IMDb ratings (public dataset), refreshed weekly in the background
     movielens.start(settings.data_dir)  # films liked by the same people (MovieLens, optional data file)
     trakt.start(settings.trakt_client_id)   # series / films watched together on Trakt (optional)
-    letterboxd.start(state["clients"], settings)   # Letterboxd feeds of the profiles that use it, every 6 hours
+    letterboxd.start(state["clients"])   # Letterboxd feeds of the profiles that use it, every 6 hours
     state["tasks"] = [
         asyncio.create_task(notify.loop(state["clients"], settings)),   # web push for the subscribed phones
         asyncio.create_task(party.keepalive()),                         # watch parties: keep the sockets alive
@@ -50,8 +51,8 @@ async def boot() -> None:
 
 
 async def shutdown() -> None:
-    for t in state["tasks"]:
-        t.cancel()
+    for task in state["tasks"]:
+        task.cancel()
     state["tasks"] = []
     if state.get("clients"):
         await state.pop("clients").close()
@@ -97,7 +98,7 @@ async def upstream_error(_: Request, exc: Upstream) -> JSONResponse:
 
 def clients() -> Clients:
     if not settings.configured or "clients" not in state:
-        raise HTTPException(503, "setup required")
+        raise HTTPException(503, t("setup required"))
     return state["clients"]
 
 
@@ -127,16 +128,29 @@ async def public_config() -> dict:
 
 # ---------- setup wizard / Admin → Settings ----------
 
+# Wrong setup codes per address: the code has 24 bits, a fresh instance on the internet must not be guessable.
+SETUP_FAIL_WINDOW, SETUP_FAIL_MAX = 600, 10
+SETUP_FAILS: dict[str, list[float]] = {}
+
+
 async def setup_guard(request: Request) -> None:
     """Not set up yet: the setup code from the logs. Set up: a Jellyfin administrator of the configured server."""
     if not settings.configured:
+        now, ip = time.time(), _ip(request)
+        fails = [f for f in SETUP_FAILS.get(ip, ()) if now - f < SETUP_FAIL_WINDOW]
+        if len(fails) >= SETUP_FAIL_MAX:
+            raise HTTPException(429, t("Too many tries: try again in a few minutes"))
         code = request.headers.get("x-setup-code", "").strip().upper()
-        if not code or code != settings.setup_code:
-            raise HTTPException(401, "wrong setup code")
+        if not code or not secrets.compare_digest(code.encode(), settings.setup_code.encode()):
+            SETUP_FAILS[ip] = fails + [now]
+            if len(SETUP_FAILS) > 5000:      # forget old addresses
+                for k in [k for k, v in SETUP_FAILS.items() if not any(now - f < SETUP_FAIL_WINDOW for f in v)]:
+                    SETUP_FAILS.pop(k, None)
+            raise HTTPException(401, t("wrong setup code"))
         return
     user = await current_user(request)
     if not user.is_admin:
-        raise HTTPException(403, "administrators only")
+        raise HTTPException(403, t("administrators only"))
 
 
 class UrlIn(BaseModel):
@@ -183,7 +197,7 @@ async def setup_jellyfin_login(body: LoginIn) -> dict:
     elif body.username:
         login = await setup.jellyfin_login(body.url, body.username, body.password)
     else:
-        raise HTTPException(400, "Jellyfin: an administrator's username or an API key is needed")
+        raise HTTPException(400, t("Jellyfin: an administrator's username or an API key is needed"))
     return {**login, "libraries": await setup.jellyfin_libraries(body.url, login["token"])}
 
 
@@ -212,7 +226,7 @@ async def setup_get() -> dict:
 async def setup_save(request: Request) -> dict:
     body = await request.json()
     if not isinstance(body, dict):
-        raise HTTPException(400, "invalid settings")
+        raise HTTPException(400, t("invalid settings"))
     new = await setup.validate(body, settings.data_dir)
     new.jellyfin_db, new.media_path, new.setup_code = settings.jellyfin_db, settings.media_path, settings.setup_code
     config.save(new)
@@ -264,9 +278,7 @@ async def put_prefs(body: PrefsIn, user: users.User = Depends(current_user)) -> 
                                          ("1" if body.langOnly else "") if body.langOnly is not None else old.lang_only,
                                          body.uiLang if body.uiLang is not None else old.ui_lang,
                                          ("1" if body.skipIntro else "") if body.skipIntro is not None else old.skip_intro))
-    # Titles, synopses and rows are built with these: start this person's pages afresh.
-    from .cache import cache
-    cache.invalidate(lambda k: isinstance(k, tuple) and (user.token in k or user.id in k))
+    _forget(user)        # titles, synopses and rows are built with these: start this person's pages afresh
     return {"ok": True}
 
 
@@ -278,7 +290,7 @@ async def home(part: Literal["fast", "full"] = "full", user: users.User = Depend
 
 
 @app.get("/api/storage")
-async def storage() -> dict:
+async def storage(user: users.User = Depends(current_user)) -> dict:
     return features.storage(settings)
 
 
@@ -309,7 +321,7 @@ async def discover(media_type: Literal["movie", "tv"], page: int = 1, genre: str
                                    minRating if minRating and 0 < minRating <= 10 else None, lb)
 
 
-# ---------- Letterboxd (the profiles in MTV_LETTERBOXD_USERS) ----------
+# ---------- Letterboxd (each profile may link its account) ----------
 
 @app.get("/api/letterboxd")
 async def letterboxd_status(user: users.User = Depends(current_user)) -> dict:
@@ -346,6 +358,13 @@ async def letterboxd_forget(user: users.User = Depends(current_user)) -> dict:
     return {"ok": True}
 
 
+# Before the generic route: Starlette stops at the first path that matches, and "jf" then failed its int check (422),
+# so titles known only to Jellyfin could not be opened.
+@app.get("/api/item/jf/{jf_id}")
+async def item_jf(jf_id: str, user: users.User = Depends(current_user)) -> dict:
+    return await features.details_jf(clients(), user, jf_id)
+
+
 @app.get("/api/item/{media_type}/{tmdb_id}")
 async def item(media_type: Literal["movie", "tv"], tmdb_id: int, user: users.User = Depends(current_user)) -> dict:
     return await features.details(clients(), settings, user, media_type, tmdb_id)
@@ -364,8 +383,8 @@ async def item_trailer(media_type: Literal["movie", "tv"], tmdb_id: int, user: u
         d = await tmdb.details(clients(), media_type, tmdb_id)
     except Upstream:
         return {"key": None}
-    t = await features._trailer(clients(), media_type, tmdb_id, d, user.prefs.lang)
-    return {"key": (t or {}).get("key")}
+    found = await features.trailer(clients(), media_type, tmdb_id, d, user.prefs.lang)
+    return {"key": (found or {}).get("key")}
 
 
 @app.get("/api/item/{media_type}/{tmdb_id}/similar")
@@ -383,11 +402,6 @@ async def item_quality(key: str, user: users.User = Depends(current_user)) -> li
     """Picture, sound and file of each version on the server (title pages); empty when it is not there."""
     entry = (await library.index(clients(), user)).by_key.get(key)
     return await quality.versions(clients(), user, entry) if entry else []
-
-
-@app.get("/api/item/jf/{jf_id}")
-async def item_jf(jf_id: str, user: users.User = Depends(current_user)) -> dict:
-    return await features.details_jf(clients(), user, jf_id)
 
 
 @app.get("/api/series/{series_jf_id}/season/{season}")
@@ -419,8 +433,6 @@ async def refresh(user: users.User = Depends(current_user)) -> dict:
     library.invalidate(user)
     return {"ok": True}
 
-
-# ---------- requests ----------
 
 # ---------- viewing statistics ("My stats"; the admin sees every profile) ----------
 
@@ -458,7 +470,7 @@ async def mylist_remove(key: str, user: users.User = Depends(current_user)) -> d
     return {"ok": True}
 
 
-# ---------- 👎 / 👍 / 👍👍 and "Déjà vu" (recommendations) ----------
+# ---------- 👎 / 👍 / 👍👍 and "Seen elsewhere" (recommendations) ----------
 
 class FeedbackIn(BaseModel):
     rating: Literal[-1, 1, 2] | None = None
@@ -467,17 +479,16 @@ class FeedbackIn(BaseModel):
 
 @app.put("/api/feedback/{key}")
 async def feedback_set(key: str, body: FeedbackIn, user: users.User = Depends(current_user)) -> dict:
-    """"Not for me / I like it / I love it", plus "Déjà vu" (seen outside the server): the recommendations
+    """"Not for me / I like it / I love it", plus "Seen elsewhere" (seen outside the server): the recommendations
     learn from it (reco.py) and stop suggesting it."""
     if not re.fullmatch(r"(movie|tv):\d+", key):
         raise HTTPException(400, t("Unknown title"))
     store.feedback_set(user.id, key, body.rating, body.seen)
-    from .cache import cache
     cache.expire(lambda k: k[:2] in (("reco", user.id), ("new-seasons", user.id)))   # recomputed in the background
     return {"ok": True, "rating": body.rating, "seen": body.seen}
 
 
-# ---------- "Reprendre": remove / mark as watched ----------
+# ---------- "Continue watching": remove / mark as watched ----------
 
 class HideIn(BaseModel):
     key: str = Field(max_length=80)
@@ -497,7 +508,7 @@ class HideSeasonIn(BaseModel):
 
 @app.post("/api/new-seasons/hide")
 async def new_seasons_hide(body: HideSeasonIn, user: users.User = Depends(current_user)) -> dict:
-    """"Retirer de « La suite de tes séries »" (web and TV), until a later season comes out."""
+    """"Remove from “Your shows continue”" (web and TV), until a later season comes out."""
     extras.hide_season(user, body.key, body.season)
     _forget(user)
     return {"ok": True}
@@ -518,11 +529,10 @@ async def played(item_id: str, body: PlayedIn, user: users.User = Depends(curren
 
 def _forget(user: users.User) -> None:
     """Rows built for this person are out of date."""
-    from .cache import cache
     cache.invalidate(lambda k: isinstance(k, tuple) and (user.token in k or user.id in k))
 
 
-# ---------- "Signaler un problème" ----------
+# ---------- "Report a problem" ----------
 
 class IssueIn(BaseModel):
     kind: Literal["video", "audio", "subtitles", "other"]
@@ -616,7 +626,7 @@ async def admin_live(user: users.User = Depends(current_user)) -> dict:
     return {**await extras.live(clients(), user), "parties": party.admin_list()}
 
 
-# ---------- accounts (Admin → Comptes) ----------
+# ---------- accounts (Administration → Accounts) ----------
 
 @app.get("/api/admin/accounts")
 async def admin_accounts(user: users.User = Depends(current_user)) -> list[dict]:
@@ -659,14 +669,14 @@ class AccountPatch(BaseModel):
 async def admin_account_update(uid: str, body: AccountPatch, user: users.User = Depends(current_user)) -> dict:
     extras.require_admin(user)
     if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", uid):
-        raise HTTPException(400, "invalid id")
+        raise HTTPException(400, t("invalid id"))
     return await accounts.update(clients(), settings, user, uid, password=body.password,
                                  access=_access(body.access),
                                  disabled=body.disabled, auto_approve=body.autoApprove,
                                  subtitles=body.subtitles)
 
 
-# ---------- subtitles (player → « Plus de sous-titres ») ----------
+# ---------- subtitles (player → "More subtitles") ----------
 
 ITEM_ID = r"^[0-9a-f]{32}$"
 
@@ -704,19 +714,20 @@ async def subtitles_delete(index: int, item_id: str = PathParam(pattern=ITEM_ID)
     return await subtitles.delete(clients(), user, item_id, index)
 
 
-# ---------- soirées film (synchronised viewing with friends, invited by link) ----------
+# ---------- watch parties (synchronised viewing with friends, invited by link) ----------
 
 class PartyIn(BaseModel):
     itemId: str = Field(pattern=r"^[0-9a-f]{32}$")
     key: str | None = Field(None, max_length=80)
     audio: str | None = Field(None, max_length=8)
     subtitles: str | None = Field(None, max_length=8)
+    subtitlesOnlyIfMissing: bool | None = None      # false: subtitles even with audio in the profile's language
     position: float | None = None
 
 
 @app.post("/api/party")
 async def party_create(body: PartyIn, user: users.User = Depends(current_user)) -> dict:
-    extras.require_admin(user)    # only the admin hosts soirées (the guests come by link)
+    extras.require_admin(user)    # only the admin hosts watch parties (the guests come by link)
     return await party.create(clients(), settings, user, body.model_dump())
 
 
@@ -761,6 +772,8 @@ async def admin_storage(user: users.User = Depends(current_user)) -> dict:
     extras.require_admin(user)
     return await extras.storage_report(clients(), settings)
 
+
+# ---------- requests ----------
 
 @app.get("/api/requests")
 async def my_requests(user: users.User = Depends(current_user)) -> list[dict]:

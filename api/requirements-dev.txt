@@ -1,0 +1,2 @@
+# Tests (api/tests): python -m pytest api/tests, or tools/test.sh to run them in Docker.
+pytest==8.3.4

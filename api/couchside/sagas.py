@@ -45,7 +45,8 @@ def clean_name(name: str | None) -> str:
     return re.sub(r"^(la |the )?(saga|collection)\s+", "", n, flags=re.I).strip() or (name or "")
 
 
-async def collection(clients: Clients, cid: int, lang: str = tmdb.LANG) -> dict:
+async def collection(clients: Clients, cid: int, lang: str | None = None) -> dict:
+    lang = lang or tmdb.LANG     # read at call time (set by main.boot() after import)
     async def load() -> dict:
         return await clients.seerr("GET", f"/collection/{cid}", params={"language": lang})
 

@@ -1,4 +1,4 @@
-"""The user's Jellyfin library, merged across VF/VO libraries by TMDB id, and card builders."""
+"""The user's Jellyfin library, merged across the versions' libraries by TMDB id, and card builders."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -53,7 +53,7 @@ async def index(clients: Clients, user: User) -> Index:
             media_type = "movie" if kind == "Movie" else "tv"
             for item in data.get("Items", []):
                 if kind == "Series" and item.get("RecursiveItemCount") == 0:
-                    continue        # every episode was deleted (Ménage): the series can be requested again
+                    continue        # every episode was deleted: the series can be requested again
                 ids = {k.lower(): v for k, v in (item.get("ProviderIds") or {}).items()}
                 tmdb = int(ids["tmdb"]) if str(ids.get("tmdb", "")).isdigit() else None
                 if tmdb:
@@ -171,7 +171,7 @@ def rating_of(item: dict) -> float | None:
 
 
 def imdb_score(item: dict) -> float | None:
-    """IMDb rating of a Jellyfin item (IMDb's public dataset, see imdb.py), else Jellyfin's community rating."""
+    """IMDb rating of a Jellyfin item (IMDb's public dataset, see imdb.py), or None (rating_of() falls back)."""
     from . import imdb
     ids = {k.lower(): v for k, v in (item.get("ProviderIds") or {}).items()}
     r = imdb.rating(ids.get("imdb"))
@@ -275,8 +275,8 @@ def version_of(media_type: str | None, server_id: int | None) -> str:
 
 
 def requested_langs(info: dict, media_type: str | None = None) -> set[str]:
-    """Languages Seerr has a live request for. Seerr's status is per title, not per language: a VO request made the
-    title look "requested" for VF-only profiles, who then could not ask for it."""
+    """Languages Seerr has a live request for. Seerr's status is per title, not per version: a request for one version made the
+    title look "requested" for the profiles of the other version, who then could not ask for it."""
     reqs = info.get("requests")
     if reqs is not None:
         return {version_of(r.get("type") or media_type, r.get("serverId")) for r in reqs if r.get("status") in (1, 2)}
@@ -310,7 +310,8 @@ def card_from_tmdb(result: dict, idx: Index, user: User, **extra: Any) -> dict:
     from .users import meta_lang
     title = result.get("title") or result.get("name")
     poster_path = result.get("posterPath")
-    # TMDB lists come in French: English title and poster (art.py, filled in the background), French originals excepted.
+    # TMDB lists come in the instance's language (tmdb.LANG): for English readers, TMDB's English title and poster
+    # (art.py, filled in the background), French originals excepted.
     if meta_lang(user, result.get("originalLanguage")) == "en":
         en = art.tmdb_en(key)
         if en:

@@ -100,6 +100,12 @@ class Settings:
                     return k
         return self.default_version
 
+    def manages(self, media_type: str | None, server_id: int | None) -> bool:
+        """Is a Seerr request on this server one of a version's? None = Seerr's default server (the first version);
+        another id no version declares is a Radarr / Sonarr Couchside does not manage (version_of falls back to the
+        first version for display, which must never lead to acting on that version's Radarr / Sonarr)."""
+        return server_id is None or self.server_id(self.version_of(media_type, server_id), media_type) == server_id
+
     def replace_with(self, other: "Settings") -> None:
         """In place: every module holding this object sees the new configuration."""
         for f in fields(self):

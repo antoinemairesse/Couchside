@@ -28,7 +28,6 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
@@ -36,6 +35,7 @@ from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, StreamingResponse
 
 from . import library, users
+from .i18n import LANG, t
 from .clients import CLIENT_HEADER, Clients, Upstream
 from .config import Settings
 from .users import User
@@ -410,7 +410,6 @@ async def socket(ws: WebSocket, code: str, token: str | None, ip: str | None = N
         p = None
     m = p.members.get(token or "") if p else None
     await ws.accept()
-    from .i18n import LANG
     LANG.set(p.lang if p else "en")      # what the guests read: the host's language
     if not p or not m:
         await ws.send_text(json.dumps({"type": "error", "message": t("Party not found")}))

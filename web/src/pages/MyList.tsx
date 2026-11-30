@@ -3,19 +3,19 @@
 import { useEffect, useState } from 'react'
 import { Api, friendly, myList, session } from '../api'
 import type { Card } from '../types'
-import { ErrorBox, FilterMenu, PosterCard } from '../components/ui'
+import { ErrorBox, FilterMenu, PosterCard, genreOptions, resumePct, useMyListChanges } from '../components/ui'
 import { Icon } from '../components/icons'
 import { t, tn } from '../i18n'
 import { openCard } from '../play'
 
-export const MYLIST_TYPES: { value: string | null; label: string }[] = [
+const MYLIST_TYPES: { value: string | null; label: string }[] = [
   { value: null, label: 'Movies and shows' }, { value: 'movie', label: 'Movies' }, { value: 'tv', label: 'Shows' }]
-export const MYLIST_AVAIL: { value: string | null; label: string }[] = [
+const MYLIST_AVAIL: { value: string | null; label: string }[] = [
   { value: null, label: 'Available or not' }, { value: 'server', label: 'On the server' }, { value: 'request', label: 'Not on the server yet' }]
-export const MYLIST_SEEN: { value: string | null; label: string }[] = [
+const MYLIST_SEEN: { value: string | null; label: string }[] = [
   { value: null, label: 'Watched or not' }, { value: 'unwatched', label: 'Not watched yet' }, { value: 'started', label: 'Started' },
   { value: 'watched', label: 'Watched' }]
-export const MYLIST_SORTS = [{ value: 'added', label: 'Recently added' }, { value: 'title', label: 'A to Z' },
+const MYLIST_SORTS = [{ value: 'added', label: 'Recently added' }, { value: 'title', label: 'A to Z' },
   { value: 'year', label: 'Newest' }, { value: 'rating', label: 'Top rated' }]
 
 type Filters = { type: string | null; avail: string | null; seen: string | null; genre: string | null; sort: string }
@@ -24,8 +24,8 @@ const NO_FILTERS: Filters = { type: null, avail: null, seen: null, genre: null, 
 /** Back from a title page: same filters and titles at once (the list is reloaded quietly behind). */
 let memory: { owner?: string; filters: Filters; cards: Card[] } | null = null
 
-export function applyMyListFilters(cards: Card[], f: Filters): Card[] {
-  const started = (c: Card) => !c.played && (c.playedPct ?? 0) > 0.01
+function applyMyListFilters(cards: Card[], f: Filters): Card[] {
+  const started = (c: Card) => resumePct(c) > 0
   const out = cards.filter(c =>
     (!f.type || c.mediaType === f.type)
     && (!f.avail || (f.avail === 'server') === (c.status === 'available'))
@@ -44,8 +44,7 @@ export function MyListPage() {
   const [f, setF] = useState<Filters>(memory?.filters ?? NO_FILTERS)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const [, bump] = useState(0)
-  useEffect(() => { const l = () => bump(x => x + 1); myList.listeners.add(l); return () => { myList.listeners.delete(l) } }, [])
+  useMyListChanges()
   useEffect(() => { if (cards) memory = { owner: session.current?.userId, filters: f, cards } }, [cards, f])
   useEffect(() => {
     let alive = true
@@ -73,7 +72,7 @@ export function MyListPage() {
         <div className="filters">
           <FilterMenu title={t('Type')} label={label(MYLIST_TYPES, f.type)} active={!!f.type} value={f.type} options={tr(MYLIST_TYPES)} onChange={v => set({ type: v })} />
           <FilterMenu title={t('Genres')} label={f.genre ?? t('Genres')} active={!!f.genre} value={f.genre} columns={3} onChange={v => set({ genre: v })}
-            options={[{ value: null as string | null, label: t('All genres') }, ...genres.map(g => ({ value: g as string | null, label: g }))]} />
+            options={genreOptions(genres)} />
           <FilterMenu title={t('Availability')} label={label(MYLIST_AVAIL, f.avail)} active={!!f.avail} value={f.avail} options={tr(MYLIST_AVAIL)} onChange={v => set({ avail: v })} />
           <FilterMenu title={t('Watched')} label={label(MYLIST_SEEN, f.seen)} active={!!f.seen} value={f.seen} options={tr(MYLIST_SEEN)} onChange={v => set({ seen: v })} />
           <FilterMenu title={t('Sort by')} label={t('Sort: {sort}', { sort: label(MYLIST_SORTS, f.sort) })} active={f.sort !== 'added'} value={f.sort}

@@ -12,7 +12,8 @@ import httpx
 from fastapi import HTTPException
 
 from . import config
-from .config import Arr, Settings, Version
+from .config import Arr, Settings
+from .i18n import t
 
 log = logging.getLogger("couchside.setup")
 HEADER = 'MediaBrowser Client="Couchside", Device="Couchside setup", DeviceId="couchside-setup", Version="0.1"'
@@ -49,7 +50,7 @@ async def _get(service: str, url: str, **kw: Any) -> Any:
 async def jellyfin_info(url: str) -> dict:
     info = await _get("Jellyfin", url.rstrip("/") + "/System/Info/Public")
     if "Version" not in info:
-        raise HTTPException(400, "Jellyfin: this address does not answer like Jellyfin")
+        raise HTTPException(400, t("Jellyfin: this address does not answer like Jellyfin"))
     return {"name": info.get("ServerName"), "version": info.get("Version")}
 
 
@@ -62,12 +63,17 @@ async def jellyfin_login(url: str, username: str, password: str) -> dict:
         except httpx.HTTPError as exc:
             raise _fail("Jellyfin", exc) from exc
     if r.status_code in (400, 401):
-        raise HTTPException(400, "Jellyfin: wrong username or password")
+        raise HTTPException(400, t("Jellyfin: wrong username or password"))
     if r.status_code >= 400:
         raise _fail("Jellyfin", r.status_code)
-    data = r.json()
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not data.get("AccessToken"):
+        raise HTTPException(400, t("Jellyfin: this address does not answer like Jellyfin"))
     if not (data.get("User") or {}).get("Policy", {}).get("IsAdministrator"):
-        raise HTTPException(403, "Jellyfin: this account is not an administrator")
+        raise HTTPException(403, t("Jellyfin: this account is not an administrator"))
     return {"token": data["AccessToken"], "user": data["User"]["Name"]}
 
 
@@ -79,7 +85,7 @@ async def jellyfin_key(url: str, key: str) -> dict:
         except httpx.HTTPError as exc:
             raise _fail("Jellyfin", exc) from exc
     if r.status_code in (401, 403):
-        raise HTTPException(400, "Jellyfin: wrong API key")
+        raise HTTPException(400, t("Jellyfin: wrong API key"))
     if r.status_code >= 400:
         raise _fail("Jellyfin", r.status_code)
     return {"token": key, "user": "API key"}
@@ -88,16 +94,10 @@ async def jellyfin_key(url: str, key: str) -> dict:
 async def jellyfin_libraries(url: str, token: str) -> list[dict]:
     folders = await _get("Jellyfin", url.rstrip("/") + "/Library/VirtualFolders",
                          headers={"Authorization": f'{HEADER}, Token="{token}"'})
+    if not isinstance(folders, list) or not all(isinstance(f, dict) and "Name" in f for f in folders):
+        raise HTTPException(400, t("Jellyfin: this address does not answer like Jellyfin"))
     return [{"name": f["Name"], "kind": f.get("CollectionType"), "paths": f.get("Locations") or []}
             for f in folders if f.get("CollectionType") in ("movies", "tvshows")]
-
-
-async def is_jellyfin_admin(url: str, token: str) -> bool:
-    try:
-        me = await _get("Jellyfin", url.rstrip("/") + "/Users/Me", headers={"Authorization": f'{HEADER}, Token="{token}"'})
-    except HTTPException:
-        return False
-    return bool((me.get("Policy") or {}).get("IsAdministrator"))
 
 
 # ---------- Seerr (Jellyseerr / Seerr) and the arrs it knows ----------
@@ -147,9 +147,9 @@ async def validate(body: dict, data_dir: str) -> Settings:
     """Everything tested before anything is saved: a half-working setup is worse than the wizard again."""
     s = config.from_dict(body, data_dir)
     if not s.jellyfin_url or not s.seerr_url or not s.seerr_key:
-        raise HTTPException(400, "Jellyfin and Seerr are required")
+        raise HTTPException(400, t("Jellyfin and Seerr are required"))
     if not s.versions:
-        raise HTTPException(400, "At least one Sonarr or Radarr is required")
+        raise HTTPException(400, t("At least one Sonarr or Radarr is required"))
     await jellyfin_info(s.jellyfin_url)
     await seerr_discover(s.seerr_url, s.seerr_key)
     seen_libs: set[str] = set()
@@ -163,14 +163,8 @@ async def validate(body: dict, data_dir: str) -> Settings:
         if not v.libraries:
             raise HTTPException(400, f"Version “{v.label or v.id}”: pick its Jellyfin libraries")
         if seen_libs & set(v.libraries):
-            raise HTTPException(400, "A library can belong to one version only")
+            raise HTTPException(400, t("A library can belong to one version only"))
         seen_libs |= set(v.libraries)
     if s.multi and any(not v.label for v in s.versions.values()):
-        raise HTTPException(400, "With several versions, each needs a name (for example VF and VO)")
+        raise HTTPException(400, t("With several versions, each needs a name (for example VF and VO)"))
     return s
-
-
-def single_version(sonarr: dict | None, radarr: dict | None, libraries: list[str]) -> Version:
-    return Version("main", "", "original", Arr(sonarr["url"], sonarr["key"]) if sonarr else None,
-                   Arr(radarr["url"], radarr["key"]) if radarr else None, None,
-                   int((radarr or sonarr or {}).get("id") or 0), libraries)

@@ -56,7 +56,6 @@ def _build(gz_path: str, db_path: str) -> int:
 
 
 async def _refresh() -> None:
-    global _conn
     gz = _path + ".tsv.gz"
     async with httpx.AsyncClient(timeout=120, follow_redirects=True, headers={"User-Agent": "Couchside/0.1"}) as http:
         async with http.stream("GET", URL) as r:

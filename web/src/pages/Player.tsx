@@ -4,11 +4,11 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import type Hls from 'hls.js'
 import type { HlsConfig } from 'hls.js'
-import { Api, currentHeader, friendly, image, jf, lang2, session } from '../api'
-import { go } from '../router'
+import { Api, currentHeader, friendly, image, jf, session } from '../api'
+import { goBack, replace } from '../router'
 import { Icon, Seek10, type IconName } from '../components/icons'
-import { audioLabel, clock, runtimeLabel, textLabel } from '../labels'
-import { Chip, Progress, TitleLogo } from '../components/ui'
+import { audioLabel, clock, lang2, runtimeLabel, textLabel } from '../labels'
+import { Chip, Progress, TitleLogo, resumePct } from '../components/ui'
 import { isPhone, leaveImmersive, loadHls, playCard } from '../play'
 import { useMedia } from '../hooks'
 import type { AfterPick, Episode, SubtitleSearch } from '../types'
@@ -16,7 +16,7 @@ import { decimal, locale, t } from '../i18n'
 
 const TICKS = 10_000 // per millisecond
 
-/** The last "stopped" report: the home page waits for it (≤ 3 s) before asking for "Reprendre", or it could show
+/** The last "stopped" report: the home page waits for it (≤ 3 s) before asking for "Continue watching", or it could show
  *  the position from before this playback. */
 let lastStop: Promise<unknown> = Promise.resolve()
 export const stopReported = () => Promise.race([lastStop, new Promise(r => setTimeout(r, 3000))])
@@ -24,7 +24,7 @@ export const stopReported = () => Promise.race([lastStop, new Promise(r => setTi
 /** Subtitles a little above the bottom edge (5 %; 10 % read as too high)
  *  instead of the browser's default right at the bottom; styles.css lifts them more while the controls show.
  *  Cues that place themselves (positioned styling) are left alone. */
-export function liftCue(c: TextTrackCue) {
+function liftCue(c: TextTrackCue) {
   const cue = c as VTTCue
   if (cue.line === 'auto') { cue.snapToLines = false; cue.line = 95; cue.lineAlign = 'end' }
 }
@@ -120,7 +120,7 @@ let FULL: ReturnType<typeof buildProfile> | null = null
 const profileReady = probeHevc().then(h => { PROFILE = buildProfile(h); FULL = h && buildProfile(h, false) }, () => undefined)
 
 /** fMP4 pieces keep the file's own clock (a piece at 594.6 s starts at 594.7 s), MPEG-TS ones start 10 s later, and
- *  Jellyfin's WebVTT pieces always say MPEGTS:900000 (those 10 s): in fMP4 every subtitle came 10 s late
+ *  Jellyfin's WebVTT pieces always say MPEGTS:900000 (those 10 s): in fMP4 every subtitle came 10 s late.
  *  The subtitle pieces of an fMP4 stream get MPEGTS:0 instead. */
 function fmp4Subtitles(Base: typeof Hls.DefaultConfig.loader) {
   return class extends Base {
@@ -151,8 +151,14 @@ async function keepsPicture(url: string) {
   const [w, h] = (/RESOLUTION=(\d+)x(\d+)/.exec(inf)?.slice(1) ?? ['0', '0']).map(Number)
   return /CODECS="(hvc1|hev1)/.test(inf) || (w <= 1920 && h <= 1080)
 }
-export const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5]
-export const speedLabel = (s: number) => (s === 1 ? t('1x (normal)') : `${decimal(s, s % 0.5 ? 2 : 1).replace(/[.,]0$/, '')}x`)
+/** The file's tracks as Jellyfin sees them, without starting a stream. */
+const probe = (itemId: string) => jf<Info>(`/Items/${itemId}/PlaybackInfo`, { method: 'POST',
+  body: JSON.stringify({ UserId: session.current!.userId, DeviceProfile: PROFILE, EnableDirectPlay: false }) })
+/** The first text subtitle, or -1 (see textCarrier in PlayerPage). */
+const firstTextSub = (streams: Stream[]) => streams.find(x => x.Type === 'Subtitle' && x.IsTextSubtitleStream)?.Index ?? -1
+
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5]
+const speedLabel = (s: number) => (s === 1 ? t('1x (normal)') : `${decimal(s, s % 0.5 ? 2 : 1).replace(/[.,]0$/, '')}x`)
 
 const store = {
   get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } },
@@ -172,22 +178,26 @@ function loadSheet(url: string, done: () => void) {
   }).catch(() => sheets.delete(url))
 }
 
-function TrickThumb({ itemId, sourceId, tp, ms, width }: { itemId: string; sourceId: string; tp: Trick; ms: number; width: number }) {
-  const [, bump] = useState(0)
+/** Where the thumbnail at `ms` sits in Jellyfin's trickplay sprite sheets, scaled to `width` px (player and party). */
+export function trickCell(tp: Trick, ms: number, width: number) {
   const per = Math.max(1, tp.TileWidth * tp.TileHeight)
   const index = Math.min(Math.max(0, Math.floor(ms / Math.max(1, tp.Interval))), Math.max(0, tp.ThumbnailCount - 1))
-  const sheet = Math.floor(index / per), inSheet = index % per
+  const inSheet = index % per
+  const k = width / tp.Width
+  return { sheet: Math.floor(index / per), k, height: tp.Height * k,
+    position: `-${(inSheet % tp.TileWidth) * tp.Width * k}px -${Math.floor(inSheet / tp.TileWidth) * tp.Height * k}px` }
+}
+
+function TrickThumb({ itemId, sourceId, tp, ms, width }: { itemId: string; sourceId: string; tp: Trick; ms: number; width: number }) {
+  const [, bump] = useState(0)
+  const { sheet, k, height, position } = trickCell(tp, ms, width)
   const url = `${session.jellyfin}/Videos/${itemId}/Trickplay/${tp.Width}/${sheet}.jpg?mediaSourceId=${sourceId}`
   useEffect(() => loadSheet(url, () => bump(x => x + 1)), [url])
   const s = sheets.get(url)
-  const k = width / tp.Width
   return (
     <div className="trick" style={{
-      width, height: tp.Height * k,
-      ...(s && s !== 'loading' ? {
-        backgroundImage: `url(${s.url})`, backgroundSize: `${s.w * k}px ${s.h * k}px`,
-        backgroundPosition: `-${(inSheet % tp.TileWidth) * tp.Width * k}px -${Math.floor(inSheet / tp.TileWidth) * tp.Height * k}px`,
-      } : {}),
+      width, height,
+      ...(s && s !== 'loading' ? { backgroundImage: `url(${s.url})`, backgroundSize: `${s.w * k}px ${s.h * k}px`, backgroundPosition: position } : {}),
     }} />
   )
 }
@@ -207,7 +217,7 @@ export function SeekBar({ pos, dur, buffered, onSeek, onScrub, preview }: {
   const frac = (ms: number) => (dur > 0 ? Math.min(1, Math.max(0, ms / dur)) : 0)
   const played = frac(drag && hover != null ? hover : pos)
   return (
-    <div className={`pbar ${drag ? 'drag' : ''}`} ref={ref} role="slider" aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(dur / 1000)}
+    <div className={`pbar ${drag ? 'drag' : ''}`} ref={ref} role="slider" aria-label={t('Position')} aria-valuemin={0} aria-valuemax={Math.round(dur / 1000)}
       aria-valuenow={Math.round(pos / 1000)}
       onPointerDown={e => { if (!dur) return; ref.current!.setPointerCapture(e.pointerId); setDrag(true); onScrub(true); setHover(at(e)) }}
       onPointerMove={e => { if (drag || e.pointerType === 'mouse') setHover(at(e)) }}
@@ -249,7 +259,7 @@ function ChoiceList({ items, empty }: { items: Choice[]; empty?: string }) {
 function TracksBody({ audio, text, onMore }: { audio: Choice[]; text: Choice[]; onMore?: () => void }) {
   return (
     <div className="tracks-cols">
-      <div className="tracks-col"><h3>Audio</h3><ChoiceList items={audio} /></div>
+      <div className="tracks-col"><h3>{t('Audio')}</h3><ChoiceList items={audio} /></div>
       <div className="tracks-col"><h3>{t('Subtitles')}</h3><ChoiceList items={text} />
         {onMore && <button className="tracks-more" onClick={onMore}><Icon name="add" size="1.2em" />{t('More subtitles…')}</button>}
       </div>
@@ -389,7 +399,7 @@ function EpisodesBody({ seriesId, seasons, current, onPlay }: {
         {!eps && <p className="muted">{t('Loading…')}</p>}
         {eps?.map(ep => {
           const now = ep.jellyfinId === current.Id
-          const pct = !ep.played && ep.playedPct > 0.01 ? ep.playedPct : 0
+          const pct = resumePct(ep)
           return (
             <button key={ep.jellyfinId} className={`pep ${now ? 'now' : ''}`} disabled={!ep.available || now} onClick={() => onPlay(ep)}>
               <span className="pep-num">{ep.episode}</span>
@@ -571,8 +581,15 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
   const reportRef = useRef(report)
   reportRef.current = report
 
+  // The player is still open (cleared on leaving), and which load() is the latest: an older one that answers late (two
+  // track changes in a row, a slow start) must not replace the newer stream, nor start one after the player closed —
+  // that left a phantom "Playing" session in Jellyfin with no "stopped" ever sent.
+  const mounted = useRef(true)
+  const loadGen = useRef(0)
   // Load (or reload after an audio / burned-subtitle change) at a given position.
   const load = useCallback(async (audioIndex: number | undefined, subIndex: number | null, atMs: number) => {
+    const gen = ++loadGen.current
+    const stale = () => gen !== loadGen.current || !mounted.current
     setError(null)
     setWaiting(true)
     try {
@@ -586,15 +603,16 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
       if (FULL && first && !(await keepsPicture(session.jellyfin + first).catch(() => false))) pi = await ask(PROFILE)
       const s = pi.MediaSources[0]
       if (!s?.TranscodingUrl) throw new Error(t('The server cannot play this video'))
+      const HlsCtor = await loadHls()
+      const v = video.current
+      if (stale() || !v) return
       playSession.current = pi.PlaySessionId
       srcRef.current = s
       setInfo(pi)
-      const v = video.current!
       if (started.current) reloadingAt.current = atMs / 1000
       hls.current?.destroy()
       hls.current = null
       const url = session.jellyfin + s.TranscodingUrl
-      const HlsCtor = await loadHls()
       if (HlsCtor.isSupported()) {
         // Jellyfin's HLS playlist covers the whole runtime: start where we left off.
         const h = new HlsCtor({ xhrSetup: x => x.setRequestHeader('Authorization', currentHeader()), maxBufferLength: 60, startPosition: atMs / 1000,
@@ -616,7 +634,7 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
       v.playbackRate = speedRef.current
       v.addEventListener('playing', () => { v.playbackRate = speedRef.current }, { once: true })
       v.play().catch(() => setPaused(true))
-    } catch (e) { setError(friendly(e)) }
+    } catch (e) { if (!stale()) setError(friendly(e)) }
   }, [itemId])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // First load: pick audio/subtitles from the profile's language (same rules as the TV app).
@@ -625,22 +643,24 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
     ;(async () => {
       try {
         await profileReady
-        const body = { UserId: session.current!.userId, DeviceProfile: PROFILE, EnableDirectPlay: false }
-        const probe = await jf<Info>(`/Items/${itemId}/PlaybackInfo`, { method: 'POST', body: JSON.stringify(body) })
-        const s = probe.MediaSources[0]
+        const s = (await probe(itemId)).MediaSources[0]
         sourceId.current = s.Id
-        textCarrier.current = s.MediaStreams.find(x => x.Type === 'Subtitle' && x.IsTextSubtitleStream)?.Index ?? -1
+        textCarrier.current = firstTextSub(s.MediaStreams)
         const audios = s.MediaStreams.filter(x => x.Type === 'Audio')
         const want = lang2(audioPref)
-        const a = (audios.find(x => lang2(x.Language) === want && x.IsDefault) ?? audios.find(x => lang2(x.Language) === want))?.Index ?? s.DefaultAudioStreamIndex
+        // No wanted language (null) must not match the tracks without a language tag (lang2 gives null for both): an
+        // untagged audio track won over the file's default one, and an untagged subtitle was shown when none was wanted.
+        const a = (want ? audios.find(x => lang2(x.Language) === want && x.IsDefault) ?? audios.find(x => lang2(x.Language) === want) : undefined)?.Index
+          ?? s.DefaultAudioStreamIndex
         const hasAudio = audios.some(x => lang2(x.Language) === want)
         const subLang = subPref && (!onlyIfMissing || !hasAudio) ? lang2(subPref) : null
-        const subs = s.MediaStreams.filter(x => x.Type === 'Subtitle' && lang2(x.Language) === subLang)
+        const subs = subLang ? s.MediaStreams.filter(x => x.Type === 'Subtitle' && lang2(x.Language) === subLang) : []
         const sIdx = (subs.find(x => !x.IsForced) ?? subs[0])?.Index ?? null
         if (!alive) return
         setAudio(a)
         setSub(sIdx)
         await load(a, sIdx, start / TICKS)
+        if (!alive || !srcRef.current) return      // left during the start: no "Playing" after the "stopped"
         reportRef.current('Playing')
         const it = await jf<Item>(`/Items/${itemId}?userId=${session.current!.userId}&fields=Trickplay,Overview`)
         if (!alive) return
@@ -731,7 +751,10 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
     return () => { clearInterval(t); clearInterval(r) }
   }, [])
   // Leaving the player (unmount only): one "stopped" report, then free the stream. Closing the tab / the app too.
-  useEffect(() => () => { reportRef.current('Playing/Stopped', true); hls.current?.destroy(); Api.refresh().catch(() => undefined) }, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; reportRef.current('Playing/Stopped', true); hls.current?.destroy(); Api.refresh().catch(() => undefined) }
+  }, [])
   useEffect(() => {
     const f = () => reportRef.current('Playing/Stopped', true)
     window.addEventListener('pagehide', f)
@@ -744,7 +767,7 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
   }, [])
 
   // Controls: shown on any activity, hidden after 3 s of playback (they stay while paused or a panel is open).
-  // Paused and left alone for a few seconds: the "Vous regardez" screen replaces them.
+  // Paused and left alone for a few seconds: the "You're watching" screen replaces them.
   const [idlePause, setIdlePause] = useState(false)
   const [activity, setActivity] = useState(0)
   const busy = !!sheet || !!pop || scrubbing
@@ -792,10 +815,10 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
     const p = new URLSearchParams(params)
     p.delete('t')
     if (startTicks > 0) p.set('t', String(startTicks))
-    location.replace('#' + `/watch/${id}?${p}`)
+    replace(`/watch/${id}?${p}`)
   }
   const playNext = () => { if (next) playEpisode(next.Id) }
-  const exit = () => { leaveImmersive(); history.length > 1 ? history.back() : go('/') }
+  const exit = () => { leaveImmersive(); goBack() }
 
   useEffect(() => {
     if (!flash) return
@@ -898,12 +921,11 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
     const oldAudio = audios.findIndex(a => a.Index === audio)
     const was = subs.find(x => x.Index === sub)
     const wasRank = was && !was.IsExternal ? subs.filter(x => !x.IsExternal).indexOf(was) : -1
-    const probe = await jf<Info>(`/Items/${itemId}/PlaybackInfo`, { method: 'POST',
-      body: JSON.stringify({ UserId: session.current!.userId, DeviceProfile: PROFILE, EnableDirectPlay: false }) })
-    const streams = probe.MediaSources[0].MediaStreams
+    const source = (await probe(itemId)).MediaSources[0]
+    const streams = source.MediaStreams
     const newAudios = streams.filter(x => x.Type === 'Audio')
     const newSubs = streams.filter(x => x.Type === 'Subtitle')
-    const a = newAudios[oldAudio]?.Index ?? probe.MediaSources[0].DefaultAudioStreamIndex
+    const a = newAudios[oldAudio]?.Index ?? source.DefaultAudioStreamIndex
     let sIdx: number | null = null
     if (change.added != null) sIdx = change.added
     else if (was && change.deleted === sub) {   // the one on screen was deleted: another one in the same language
@@ -911,8 +933,8 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
     } else if (was) {
       sIdx = (was.IsExternal ? newSubs.find(x => x.Path && x.Path === was.Path) : newSubs.filter(x => !x.IsExternal)[wasRank])?.Index ?? null
     }
-    sourceId.current = probe.MediaSources[0].Id
-    textCarrier.current = streams.find(x => x.Type === 'Subtitle' && x.IsTextSubtitleStream)?.Index ?? -1
+    sourceId.current = source.Id
+    textCarrier.current = firstTextSub(streams)
     setAudio(a); setSub(sIdx); setSheet(null)
     await load(a, sIdx, at)
   }
@@ -926,7 +948,7 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
   const pickEpisode = (ep: Episode) => {
     if (!ep.jellyfinId) return
     setSheet(null); setPop(null)
-    playEpisode(ep.jellyfinId, !ep.played && ep.playedPct > 0.01 && ep.runtimeTicks ? Math.round(ep.runtimeTicks * ep.playedPct) : 0)
+    playEpisode(ep.jellyfinId, resumePct(ep) && ep.runtimeTicks ? Math.round(ep.runtimeTicks * ep.playedPct) : 0)
   }
   const nextImg = next ? image(`/Items/${next.Id}/Images/Primary?fillHeight=270&quality=90`) : undefined
   const volIcon: IconName = muted || volume === 0 ? 'mute' : volume < 0.5 ? 'volumeLow' : 'volume'
@@ -1006,7 +1028,7 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
               </div>
               <div className="pc-now">
                 <b>{heading}</b>
-                {episodeCode && <span className="pc-now-code">{episodeCode.replace('S', 'S').replace(':', ' ')}</span>}
+                {episodeCode && <span className="pc-now-code">{episodeCode.replace(':', ' ')}</span>}
                 {item?.SeriesName && item.Name && <span className="pc-now-name">{item.Name}</span>}
               </div>
               <div className="pc-group">
@@ -1113,7 +1135,6 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
   )
 }
 
-/** Volume: a vertical bar in a small dark box above the speaker icon. */
 /** The time now, refreshed while nothing else redraws the player (paused). */
 function useNow(): Date {
   const [now, setNow] = useState(() => new Date())
@@ -1137,6 +1158,7 @@ function EndsAt({ leftMs }: { leftMs: number }) {
   return <span className="pc-ends">{t('Ends at {time}', { time: hhmm(new Date(now.getTime() + Math.max(0, leftMs))) })}</span>
 }
 
+/** Volume: a vertical bar in a small dark box above the speaker icon. */
 function VolumeSlider({ value, onChange, onMute, muted }: { value: number; onChange: (v: number) => void; onMute: () => void; muted: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState(false)
@@ -1146,7 +1168,7 @@ function VolumeSlider({ value, onChange, onMute, muted }: { value: number; onCha
   }
   return (
     <div className="vol">
-      <div className="vol-track" ref={ref} role="slider" aria-label="Volume" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}
+      <div className="vol-track" ref={ref} role="slider" aria-label={t('Volume')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}
         onPointerDown={e => { ref.current!.setPointerCapture(e.pointerId); setDrag(true); onChange(at(e)) }}
         onPointerMove={e => { if (drag) onChange(at(e)) }}
         onPointerUp={() => setDrag(false)} onPointerCancel={() => setDrag(false)}

@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
 import { Api, displayName, friendly, session } from '../api'
 import type { PartyInfo, PartyState } from '../types'
-import { Icon, Seek10, type IconName } from '../components/icons'
-import { Logo } from '../components/ui'
-import { liftCues, liftHlsCues, SeekBar } from './Player'
+import { Icon, Seek10 } from '../components/icons'
+import { Loading, Logo } from '../components/ui'
+import { liftCues, liftHlsCues, SeekBar, trickCell } from './Player'
 import { clock, textLabel } from '../labels'
 import { go } from '../router'
 import { loadHls } from '../play'
@@ -24,7 +24,7 @@ export function PartyPage({ code }: { code: string }) {
   const [info, setInfo] = useState<PartyInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [member, setMember] = useState<string | null>(() => store.get(tokenKey(code)))
-  const [name, setName] = useState(() => store.get('couchside.party.name') ?? displayName(session.current?.name) ?? '')
+  const [name, setName] = useState(() => store.get('couchside.party.name') ?? displayName(session.current?.name))
   const [busy, setBusy] = useState(false)
   const [left, setLeft] = useState<'left' | 'ended' | null>(null)
 
@@ -50,7 +50,7 @@ export function PartyPage({ code }: { code: string }) {
       {session.current && <button className="btn btn-primary" onClick={() => go('/')}><span>{t('Back to home')}</span></button>}
     </div>
   )
-  if (!info) return <div className="loading">{t('Loading…')}</div>
+  if (!info) return <Loading />
   if (member) return <PartyPlayer info={info} member={member} onLeave={why => setLeft(why)}
     onBadMember={() => { setMember(null) }} />
 
@@ -72,7 +72,7 @@ export function PartyPage({ code }: { code: string }) {
         {info.episode && <p className="party-ep">{info.episode}</p>}
         {info.overview && <p className="party-ov">{info.overview}</p>}
         <p className="party-who">{tn(info.state.members.filter(m => m.online).length, '{n} person already here', '{n} people already here')}
-          {info.state.members.length ? ` : ${info.state.members.map(m => m.name).join(', ')}` : ''}</p>
+          {info.state.members.length ? t(': {names}', { names: info.state.members.map(m => m.name).join(', ') }) : ''}</p>
         <form onSubmit={e => { e.preventDefault(); if (name.trim()) join() }}>
           <input className="field" placeholder={t('Your nickname')} value={name} maxLength={24} autoFocus onChange={e => setName(e.target.value)} />
           <button className="btn btn-primary" disabled={busy || !name.trim()}><Icon name="play" size="1.3em" /><span>{t('Join the party')}</span></button>
@@ -261,15 +261,18 @@ function PartyPlayer({ info, member, onLeave, onBadMember }: {
     const s = info.subtitles.find(x => x.index === sub)
     if (!s?.url) return
     let url: string | null = null
+    let track: HTMLTrackElement | null = null
+    let cancelled = false        // another choice (or "Off") came before this file: it must not show too
     fetch(media(s.url)).then(r => r.text()).then(text => {
+      if (cancelled) return
       url = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }))
-      const t = document.createElement('track')
+      const t = track = document.createElement('track')
       t.kind = 'subtitles'; t.src = url; t.default = true; t.id = 'couchside-ext'
       liftCues(t)
       v.appendChild(t)
       t.track.mode = 'showing'
     }).catch(() => undefined)
-    return () => { if (url) URL.revokeObjectURL(url) }
+    return () => { cancelled = true; track?.remove(); if (url) URL.revokeObjectURL(url) }
   }, [sub])   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { const v = video.current; if (v) { v.volume = volume; v.muted = muted } }, [volume, muted])
@@ -378,7 +381,7 @@ function PartyPlayer({ info, member, onLeave, onBadMember }: {
             <div className="party-link"><code>{link}</code><button className="btn btn-primary" onClick={copy}><span>{t('Copy')}</span></button></div>
             <p className="muted">{t('When everyone is here, press Play: it starts for all at the same time.')}</p>
             <div className="party-invite-actions">
-              <button className="btn btn-secondary" onClick={() => setInvite(false)}><span>OK</span></button>
+              <button className="btn btn-secondary" onClick={() => setInvite(false)}><span>{t('OK')}</span></button>
               {isHost && <button className="btn btn-secondary danger" onClick={() => { if (confirm(t('End the party for everyone?'))) Api.party.end(code).then(() => leave('ended')).catch(e => alert(friendly(e))) }}>
                 <span>{t('End the party')}</span></button>}
             </div>
@@ -391,16 +394,13 @@ function PartyPlayer({ info, member, onLeave, onBadMember }: {
 
 function PartyTrick({ code, member, info, ms }: { code: string; member: string; info: PartyInfo; ms: number }) {
   const tp = info.trickplay!
-  const per = Math.max(1, tp.TileWidth * tp.TileHeight)
-  const index = Math.min(Math.max(0, Math.floor(ms / Math.max(1, tp.Interval))), Math.max(0, tp.ThumbnailCount - 1))
-  const sheet = Math.floor(index / per), inSheet = index % per
-  const width = 256, k = width / tp.Width
+  const width = 256
+  const { sheet, k, height, position } = trickCell(tp, ms, width)
   const url = `/api/party/${code}/jf/Videos/${info.streamUrl.split('/videos/')[1]?.split('/')[0]}/Trickplay/${tp.Width}/${sheet}.jpg?mediaSourceId=${info.sourceId}&m=${encodeURIComponent(member)}`
   return (
     <div className="trick" style={{
-      width, height: tp.Height * k, backgroundImage: `url("${url}")`,
-      backgroundSize: `${tp.TileWidth * tp.Width * k}px auto`,
-      backgroundPosition: `-${(inSheet % tp.TileWidth) * tp.Width * k}px -${Math.floor(inSheet / tp.TileWidth) * tp.Height * k}px`,
+      width, height, backgroundImage: `url("${url}")`,
+      backgroundSize: `${tp.TileWidth * tp.Width * k}px auto`, backgroundPosition: position,
     }} />
   )
 }
@@ -413,5 +413,3 @@ export async function startParty(itemId: string, key: string | null | undefined,
   store.set(tokenKey(r.code) + '.host', r.member)
   go('/party/' + r.code)
 }
-
-export const partyIcon: IconName = 'group'

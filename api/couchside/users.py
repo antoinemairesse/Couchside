@@ -8,7 +8,8 @@ from fastapi import HTTPException, Request
 from . import store
 from .cache import cache
 from .clients import Clients, Upstream
-from .config import Settings
+from .config import LANGUAGES, Settings
+from .i18n import LANG, t
 
 # Seerr permission bits (server/lib/permissions.ts).
 ADMIN, MANAGE_REQUESTS, AUTO_APPROVE = 2, 16, 128
@@ -64,7 +65,7 @@ def bearer(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
-    raise HTTPException(401, "missing Jellyfin token")
+    raise HTTPException(401, t("missing Jellyfin token"))
 
 
 async def seerr_users(clients: Clients) -> dict[str, dict]:
@@ -85,7 +86,7 @@ async def resolve(clients: Clients, settings: Settings, token: str) -> User:
             me = await clients.jf_get(token, "/Users/Me")
         except Upstream as exc:
             if exc.status in (401, 403):
-                raise HTTPException(401, "invalid Jellyfin token") from exc
+                raise HTTPException(401, t("invalid Jellyfin token")) from exc
             raise
         uid = me["Id"].replace("-", "").lower()
         views = await clients.jf_get(token, "/UserViews", userId=uid)
@@ -111,8 +112,7 @@ async def resolve(clients: Clients, settings: Settings, token: str) -> User:
     prefs = store.get_prefs(user.id, settings.default_version)
     if not prefs.ui_lang:
         prefs.ui_lang = settings.language
-    from .i18n import LANG
-    LANG.set(prefs.ui_lang if prefs.ui_lang in ("en", "fr") else "en")
+    LANG.set(prefs.ui_lang if prefs.ui_lang in LANGUAGES else "en")
     if prefs.lang not in user.langs:
         prefs.lang = user.langs[0]
     user.prefs = prefs
@@ -129,9 +129,8 @@ def sub_size(user: User) -> str:
 def meta_lang(user: User, original: str | None = None) -> str:
     """Language of titles and synopses: the profile's choice, else its interface language. A title whose original
     language is one Couchside speaks keeps its own title in an original-audio version (a French film stays French)."""
-    from .config import LANGUAGES
     lang = user.prefs.meta_lang or ui_lang(user)
-    if original in LANGUAGES and original != lang and user.prefs.lang in VERSION_AUDIO and VERSION_AUDIO[user.prefs.lang] == "original":
+    if original in LANGUAGES and original != lang and VERSION_AUDIO.get(user.prefs.lang) == "original":
         return original
     return lang
 
@@ -144,8 +143,16 @@ def ui_lang(user: User) -> str:
 VERSION_AUDIO: dict[str, str] = {}
 
 
+def default_avatar(user_id: str) -> str:
+    """One picked from the user id: stable, and different for each person."""
+    return str(int(user_id[:8], 16) % AVATARS + 1)
+
+
 def avatar(user: User) -> str:
-    """The chosen avatar, else one picked from the user id (stable, different for each person)."""
-    if user.prefs.avatar:
-        return user.prefs.avatar
-    return str(int(user.id[:8], 16) % AVATARS + 1)
+    """The chosen avatar, else the default one."""
+    return user.prefs.avatar or default_avatar(user.id)
+
+
+def avatar_of(user_id: str) -> str:
+    """Someone else's avatar (admin pages), without resolving their profile."""
+    return store.get_prefs(user_id, "").avatar or default_avatar(user_id)

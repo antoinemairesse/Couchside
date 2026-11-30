@@ -163,11 +163,6 @@ def match_level(names: list[str], query: str) -> int:
 MATCH_BONUS = {3: 1.5, 2: 0.8, 1: 0.0, 0: -1.0}
 
 
-def rank_score(names: list[str], query: str, pop: float) -> float:
-    """Popularity first, nudged by how well the text matches."""
-    return pop + MATCH_BONUS[match_level(names, query)]
-
-
 def search(query: str, limit: int = 40) -> list[tuple[float, dict]]:
     q = norm(query)
     if not q:

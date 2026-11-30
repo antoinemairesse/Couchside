@@ -117,7 +117,7 @@ def may_differ(tm: dict[int, int], tv: dict[int, int]) -> bool:
 
 async def _sonarr_series(clients: Clients, tmdb_id: int) -> tuple[str, dict] | None:
     from . import requests                                     # requests imports this module
-    snap = await requests._arr_snapshot(clients)
+    snap = await requests.arr_snapshot(clients)
     for lang in reversed(list(clients.s.sonarr)):
         if s := snap["on_disk"].get(("tv", lang, tmdb_id)):
             return lang, s
@@ -181,7 +181,7 @@ async def sync_request(clients: Clients, lang: str, tmdb_id: int, tmdb_seasons: 
     from . import requests
     if not tmdb_seasons:
         return True
-    series = (await requests._arr_snapshot(clients))["on_disk"].get(("tv", lang, tmdb_id))
+    series = (await requests.arr_snapshot(clients))["on_disk"].get(("tv", lang, tmdb_id))
     if not series:
         return False
     lay = await layout(clients, tmdb_id)
@@ -191,14 +191,14 @@ async def sync_request(clients: Clients, lang: str, tmdb_id: int, tmdb_seasons: 
     todo = [n for n in lay.tvdb_seasons(tmdb_seasons) if n not in done]
     if not todo:
         return True
-    full = await _sonarr(clients, lang, "GET", f"/shows/{series['id']}")
+    full = await _sonarr(clients, lang, "GET", f"/series/{series['id']}")
     changed = [s["seasonNumber"] for s in full.get("seasons") or [] if s["seasonNumber"] in todo and not s.get("monitored")]
     if changed:
         for s in full["seasons"]:
             if s["seasonNumber"] in changed:
                 s["monitored"] = True
         full["monitored"] = True
-        await _sonarr(clients, lang, "PUT", f"/shows/{full['id']}", json=full)
+        await _sonarr(clients, lang, "PUT", f"/series/{full['id']}", json=full)
         for n in changed:
             await _sonarr(clients, lang, "POST", "/command", json={"name": "SeasonSearch", "seriesId": full["id"], "seasonNumber": n})
         log.info("tv:%s %s: TMDB seasons %s = TheTVDB %s, now monitoring + searching %s",
@@ -238,6 +238,8 @@ async def sync_all(clients: Clients) -> None:
         if r.get("type") != "tv" or r.get("status") not in (2, 5) or not media.get("tmdbId") \
                 or not created or time.mktime(created.timetuple()) < since:
             continue
+        if not clients.s.manages("tv", r.get("serverId")):
+            continue     # a Sonarr no version declares: never touch the default version's for it
         lang = clients.s.version_of("tv", r.get("serverId"))
         wanted.setdefault((lang, media["tmdbId"]), set()).update(s["seasonNumber"] for s in r.get("seasons") or [])
     for tmdb_id, lang, seasons_json in store.query(

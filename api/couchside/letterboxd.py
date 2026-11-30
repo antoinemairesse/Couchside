@@ -403,10 +403,9 @@ async def _loop(clients: Clients) -> None:
                 log.warning("letterboxd feed of %s: %s", username, exc)
 
 
-def start(clients: Clients, settings) -> None:
-    for t in list(_tasks):
-        t.cancel()
+def start(clients: Clients) -> None:
+    for old in list(_tasks):
+        old.cancel()
     _tasks.clear()
-    if True:
-        task = asyncio.create_task(_loop(clients))
-        _tasks.add(task)
+    task = asyncio.create_task(_loop(clients))
+    _tasks.add(task)

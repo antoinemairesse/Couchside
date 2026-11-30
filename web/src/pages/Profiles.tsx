@@ -64,11 +64,14 @@ export function AddProfile({ onDone }: { onDone: () => void }) {
     let alive = true
     setError(null)
     Jellyfin.quickConnectInitiate(deviceId).then(async qc => {
+      if (!alive) return
       setCode(qc.Code)
       while (alive) {
         await new Promise(r => setTimeout(r, 3000))
+        if (!alive) return
         const st = await Jellyfin.quickConnectState(deviceId, qc.Secret).catch(() => null)
-        if (st?.Authenticated) {
+        // Left meanwhile (password mode, another page): signing in now would pull the user back to the home page.
+        if (alive && st?.Authenticated) {
           try { await finish(await Jellyfin.quickConnectAuth(deviceId, qc.Secret)) } catch (e) { setError(friendly(e)) }
           return
         }

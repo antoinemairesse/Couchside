@@ -14,12 +14,10 @@ import asyncio
 import datetime as dt
 import os
 import re
-import sqlite3
 from collections import Counter, defaultdict
-from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import library
+from . import jellyfin_db, library
 from .i18n import t
 from .cache import cache
 from .clients import Clients, Upstream
@@ -32,29 +30,19 @@ MIN_SESSION = 60            # s: shorter playbacks (a peek, a wrong click) count
 EPISODE_NAME = re.compile(r"^(?P<series>.+?) - s\d+e\d+", re.I)   # Playback Reporting's "The Office - s07e03 - …"
 
 
-def _jf_id(db_id: str) -> str:
-    return db_id.replace("-", "").lower()
-
-
-def _dashed(uid: str) -> str:
-    u = uid.replace("-", "").upper()
-    return f"{u[:8]}-{u[8:12]}-{u[12:16]}-{u[16:20]}-{u[20:]}"
-
-
-def _ro(path: str) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+# A film's / series' TMDB id, as a column of a BaseItems query.
+_TMDB = "(SELECT ProviderValue FROM BaseItemProviders WHERE ItemId = BaseItems.Id AND ProviderId = 'Tmdb')"
 
 
 def reporting_db(settings: Settings) -> str:
     return os.path.join(os.path.dirname(settings.jellyfin_db), "playback_reporting.db")
 
 
-def _plays(db_dir: str, since: dt.datetime | None) -> list[tuple]:
+def _plays(path: str, since: dt.datetime | None) -> list[tuple]:
     """(utc datetime, user id, item id, item type, item name, app, device, seconds), oldest first."""
-    path = os.path.join(db_dir, "playback_reporting.db")
     if not os.path.exists(path):
         return []
-    conn = _ro(path)
+    conn = jellyfin_db.connect(path)
     try:
         sql = ("SELECT DateCreated, UserId, ItemId, ItemType, ItemName, ClientName, DeviceName, PlayDuration "
                "FROM PlaybackActivity WHERE PlayDuration > 0")
@@ -81,31 +69,29 @@ def _items(db_path: str, ids: set[str]) -> dict[str, dict]:
     """Jellyfin's rows for these items and, for episodes, their series: {jf id: {type, name, series, genres}}."""
     if not ids:
         return {}
-    conn = _ro(db_path)
+    conn = jellyfin_db.connect(db_path)
     try:
         out: dict[str, dict] = {}
-        want = [_dashed(i) for i in ids]
+        want = [jellyfin_db.dashed(i) for i in ids]
         for chunk in range(0, len(want), 500):
             part = want[chunk:chunk + 500]
             for db_id, kind, name, series_id, series_name, genres, ticks, tmdb in conn.execute(
                     f"SELECT Id, Type, Name, SeriesId, SeriesName, Genres, RunTimeTicks, {_TMDB} FROM BaseItems "
                     f"WHERE Id IN ({','.join('?' * len(part))})", part):
-                out[_jf_id(db_id)] = {"type": (kind or "").rsplit(".", 1)[-1], "name": name, "series": _jf_id(series_id) if series_id else None,
-                                      "seriesName": series_name, "genres": [g for g in (genres or "").split("|") if g],
-                                      "runtime": (ticks or 0) // 10_000_000, "tmdb": tmdb}
+                out[jellyfin_db.plain(db_id)] = {"type": (kind or "").rsplit(".", 1)[-1], "name": name,
+                                                 "series": jellyfin_db.plain(series_id) if series_id else None,
+                                                 "seriesName": series_name, "genres": [g for g in (genres or "").split("|") if g],
+                                                 "runtime": (ticks or 0) // 10_000_000, "tmdb": tmdb}
         return out
     finally:
         conn.close()
-
-
-_TMDB = "(SELECT ProviderValue FROM BaseItemProviders WHERE ItemId = BaseItems.Id AND ProviderId = 'Tmdb')"
 
 
 def _by_name(db_path: str, names: set[str]) -> dict[str, dict]:
     """Genres and TMDB id of films / series still in Jellyfin under this name (the file played then was replaced)."""
     if not names:
         return {}
-    conn = _ro(db_path)
+    conn = jellyfin_db.connect(db_path)
     try:
         out: dict[str, dict] = {}
         want = list(names)
@@ -125,7 +111,7 @@ def _by_name(db_path: str, names: set[str]) -> dict[str, dict]:
 def _sizes(db_path: str, wants: list[tuple[str, int, str, list[int] | None]], library_lang: dict[str, str]) -> list[int]:
     """Bytes on disk for each request (kind, TMDB id, language, seasons): the film's file, or the series' episodes of
     those seasons. Found by TMDB id in Jellyfin's own tables, in a library of the request's language."""
-    conn = _ro(db_path)
+    conn = jellyfin_db.connect(db_path)
     try:
         out = []
         for kind, tmdb_id, lang, seasons in wants:
@@ -210,8 +196,7 @@ def _since(period: str) -> dt.datetime | None:
 
 
 async def _rows(settings: Settings, period: str) -> list[tuple]:
-    db_dir = os.path.dirname(settings.jellyfin_db)
-    return await asyncio.to_thread(_plays, db_dir, _since(period))
+    return await asyncio.to_thread(_plays, reporting_db(settings), _since(period))
 
 
 async def overview(clients: Clients, settings: Settings, viewer: User, period: str) -> dict:
@@ -254,7 +239,8 @@ async def for_user(clients: Clients, settings: Settings, viewer: User, uid: str,
     return out
 
 
-def _summary(rows: list[tuple], items: dict[str, dict], idx: Any, viewer: User | None) -> dict:
+def _summary(rows: list[tuple], items: dict[str, dict], idx: library.Index | None, viewer: User | None) -> dict:
+    """Totals and charts; the top series / films only with `idx` (to show them as cards of the viewer's library)."""
     secs = Counter[str]()                 # title key -> seconds
     eps: dict[str, set] = defaultdict(set)
     meta: dict[str, dict] = {}            # title key -> {title, kind, jf}

@@ -1,4 +1,4 @@
-"""Requests: create them (Seerr, or Sonarr/Radarr VO directly when Seerr cannot), list and follow them."""
+"""Requests: create them (Seerr, or straight in a version's Radarr/Sonarr when Seerr cannot), list and follow them."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ from . import library, store, tmdb
 from . import seasons as season_map
 from .cache import cache
 from .clients import Clients, Upstream
-from .config import Settings
+from .config import Arr, Settings
 from .users import User
 
 NOT_FOUND_AFTER = dt.timedelta(hours=24)
@@ -24,7 +24,7 @@ REQ_PENDING, REQ_APPROVED, REQ_DECLINED, REQ_FAILED, REQ_COMPLETED = 1, 2, 3, 4,
 MEDIA_AVAILABLE, MEDIA_PARTIAL = 5, 4
 
 
-def _parse(ts: str | None) -> dt.datetime | None:
+def parse_time(ts: str | None) -> dt.datetime | None:
     if not ts:
         return None
     try:
@@ -57,25 +57,25 @@ async def library_seasons(clients: Clients, user: User, series_jf_id: str) -> di
 
 
 # Download progress comes from Radarr / Sonarr themselves: Seerr follows downloads only on servers with "sync" on
-# (none here) and never sees the requests sent straight to Radarr/Sonarr — "Mes demandes" stayed on
+# (often off) and never sees the requests sent straight to Radarr/Sonarr — "My requests" stayed on
 # "Searching" for the whole download.
 ARR_KINDS = {"movie": "radarr", "tv": "sonarr"}
 
 
-async def _arr_snapshot(clients: Clients) -> dict[str, Any]:
-    """The 4 queues by (media type, language, TMDB id), and what each Radarr/Sonarr already has on disk."""
+async def arr_snapshot(clients: Clients) -> dict[str, Any]:
+    """Every Radarr/Sonarr queue by (media type, version, TMDB id), and what each one already has on disk."""
     async def one(media_type: str, lang: str) -> tuple[str, str, list, list]:
         kind = ARR_KINDS[media_type]
         extra = {"includeMovie": "true"} if kind == "radarr" else {"includeSeries": "true", "includeEpisode": "true"}
         queue, library = await asyncio.gather(clients.arr(kind, lang, "/queue", pageSize=500, **extra),
-                                              clients.arr(kind, lang, "/movie" if kind == "radarr" else "/shows"))
+                                              clients.arr(kind, lang, "/movie" if kind == "radarr" else "/series"))
         return media_type, lang, queue.get("records") or [], library or []
 
     async def load() -> dict[str, Any]:
         queues: dict[tuple[str, str, int], list[dict]] = {}
         on_disk: dict[tuple[str, str, int], dict] = {}
-        pairs = [(t, lang) for t in ARR_KINDS for lang in (clients.s.radarr if t == "movie" else clients.s.sonarr)]
-        results = await asyncio.gather(*(one(t, lang) for t, lang in pairs), return_exceptions=True)
+        pairs = [(mt, lang) for mt in ARR_KINDS for lang in (clients.s.radarr if mt == "movie" else clients.s.sonarr)]
+        results = await asyncio.gather(*(one(mt, lang) for mt, lang in pairs), return_exceptions=True)
         for res in results:
             if isinstance(res, BaseException):     # one instance down: the others still count
                 continue
@@ -133,7 +133,7 @@ async def arr_download(clients: Clients, media_type: str, lang: str, tmdb_id: in
                        seasons: list[int] | None = None) -> dict | None:
     """What Radarr/Sonarr (that language) are downloading for this title, or None."""
     try:
-        snap = await _arr_snapshot(clients)
+        snap = await arr_snapshot(clients)
     except Upstream:
         return None
     return _queue_info(snap["queues"].get((media_type, lang, tmdb_id)) or [], seasons)
@@ -142,7 +142,7 @@ async def arr_download(clients: Clients, media_type: str, lang: str, tmdb_id: in
 async def _arr_item(clients: Clients, media_type: str, lang: str, tmdb_id: int) -> dict | None:
     """The Radarr movie / Sonarr series (that language) for this title, or None."""
     try:
-        return (await _arr_snapshot(clients))["on_disk"].get((media_type, lang, tmdb_id))
+        return (await arr_snapshot(clients))["on_disk"].get((media_type, lang, tmdb_id))
     except Upstream:
         return None
 
@@ -241,7 +241,7 @@ async def request_status(clients: Clients, user: User, idx: library.Index, req: 
     tmdb_id = media.get("tmdbId")
     seasons = [s["seasonNumber"] for s in req.get("seasons") or []]
     lang = clients.s.version_of(media_type, req.get("serverId"))
-    created = _parse(req.get("createdAt"))
+    created = parse_time(req.get("createdAt"))
     out: dict[str, Any] = {"lang": lang, "seasons": seasons, "requestId": req.get("id"),
                            "createdAt": req.get("createdAt")}
 
@@ -358,7 +358,12 @@ async def create(clients: Clients, settings: Settings, user: User, media_type: s
             # to auto-approve may do this, so it never skips an approval they would have needed.
             if not user.can_auto_approve(media_type):
                 raise HTTPException(403, t("Requests in this version are for profiles without approval"))
-            body |= {"serverId": settings.server_id(lang, media_type), "userId": user.seerr_id}
+            server_id = settings.server_id(lang, media_type)
+            if server_id is None:
+                # Seerr does not know this version's Radarr / Sonarr: without a serverId it would use its default
+                # one, the other version's. Straight to this version's own instead (below).
+                raise Upstream("seerr", 400, "no Seerr server for this version")
+            body |= {"serverId": server_id, "userId": user.seerr_id}
             result = await clients.seerr("POST", "/request", json=body)
         if not (result or {}).get("id"):
             # 202 "No seasons available to request": Seerr created nothing, because an older request still covers
@@ -370,8 +375,8 @@ async def create(clients: Clients, settings: Settings, user: User, media_type: s
     except Upstream as exc:
         # Seerr keeps one standard version per title: once one language is requested it refuses the other (a VO
         # request blocked the dubbed one). Then straight to that language's Radarr/Sonarr, for people Seerr
-        # would auto-approve anyway, and remembered here so it shows as requested and in "Mes demandes".
-        allowed = (202, 409) if lang == default_lang else (202, 400, 403, 409, 500)   # VF: only "already requested"
+        # would auto-approve anyway, and remembered here so it shows as requested and in "My requests".
+        allowed = (202, 409) if lang == default_lang else (202, 400, 403, 409, 500)   # default version: only "already requested"
         if exc.status not in allowed or not user.can_auto_approve(media_type):
             if exc.status == 202:
                 raise HTTPException(409, t("Already requested, waiting for approval")) from exc
@@ -393,14 +398,14 @@ async def create(clients: Clients, settings: Settings, user: User, media_type: s
 async def missing_seasons(clients: Clients, lang: str, tmdb_id: int, seasons: list[int]) -> list[int]:
     """The requested TMDB seasons with at least one aired episode missing in Sonarr (that language).
     Season statistics cannot tell: an unmonitored season with no file counts 0 of 0."""
-    series = (await _arr_snapshot(clients))["on_disk"].get(("tv", lang, tmdb_id))
+    series = (await arr_snapshot(clients))["on_disk"].get(("tv", lang, tmdb_id))
     if not series:
         return list(seasons)
     lay = await season_map.layout(clients, tmdb_id)
     now = dt.datetime.now(dt.timezone.utc)
     episodes = await clients.arr("sonarr", lang, "/episode", seriesId=series["id"])
     missing = {e["seasonNumber"] for e in episodes
-               if not e.get("hasFile") and (aired := _parse(e.get("airDateUtc"))) and aired <= now}
+               if not e.get("hasFile") and (aired := parse_time(e.get("airDateUtc"))) and aired <= now}
     out = []
     for n in seasons:
         tvdb = set(lay.tvdb_seasons([n]) if lay else [n])
@@ -409,32 +414,35 @@ async def missing_seasons(clients: Clients, lang: str, tmdb_id: int, seasons: li
     return out
 
 
+async def _arr_call(clients: Clients, kind: str, arr: Arr, method: str, path: str, **kw: Any) -> Any:
+    """One Radarr/Sonarr API call (errors name the service as "radarr" / "sonarr")."""
+    return await clients._send(kind, method, f"{arr.url}/api/v3{path}", headers={"X-Api-Key": arr.key}, **kw)
+
+
 async def add_to_arr_directly(clients: Clients, settings: Settings, media_type: str, tmdb_id: int,
                               seasons: list[int], lang: str) -> dict:
     """Do what Seerr would do, straight in Radarr/Sonarr for that language."""
+    if (settings.radarr if media_type == "movie" else settings.sonarr).get(lang) is None:
+        raise HTTPException(400, t("This version has no Radarr") if media_type == "movie" else t("This version has no Sonarr"))
     seerr_settings = await clients.seerr("GET", f"/settings/{'radarr' if media_type == 'movie' else 'sonarr'}")
+    if not seerr_settings:     # a 500 (IndexError) before: Seerr knows no Radarr / Sonarr server
+        raise HTTPException(400, t("Seerr has no Radarr") if media_type == "movie" else t("Seerr has no Sonarr"))
     sid = settings.server_id(lang, media_type)
     server = next((s for s in seerr_settings if s["id"] == sid), None) or next(
         (s for s in seerr_settings if s.get("isDefault") and not s.get("is4k")), seerr_settings[0])
-    if (settings.radarr if media_type == "movie" else settings.sonarr).get(lang) is None:
-        raise HTTPException(400, "this version has no Radarr" if media_type == "movie" else "this version has no Sonarr")
     if media_type == "movie":
         arr = settings.radarr[lang]
-        existing = await clients._send("radarr", "GET", f"{arr.url}/api/v3/movie",
-                                       headers={"X-Api-Key": arr.key}, params={"tmdbId": tmdb_id})
+        existing = await _arr_call(clients, "radarr", arr, "GET", "/movie", params={"tmdbId": tmdb_id})
         if existing:
             movie = existing[0]
             if not movie.get("hasFile") and not movie.get("monitored"):
                 # Its file was deleted (and the film unmonitored): watched again, with today's profile, as Seerr
                 # does (asked again in 4K after deleting the 1080p).
                 movie |= {"monitored": True, "qualityProfileId": server["activeProfileId"]}
-                await clients._send("radarr", "PUT", f"{arr.url}/api/v3/movie/{movie['id']}",
-                                    headers={"X-Api-Key": arr.key}, json=movie)
-            await clients._send("radarr", "POST", f"{arr.url}/api/v3/command", headers={"X-Api-Key": arr.key},
-                                json={"name": "MoviesSearch", "movieIds": [movie["id"]]})
+                await _arr_call(clients, "radarr", arr, "PUT", f"/movie/{movie['id']}", json=movie)
+            await _arr_call(clients, "radarr", arr, "POST", "/command", json={"name": "MoviesSearch", "movieIds": [movie["id"]]})
             return {"id": movie["id"]}
-        movie = await clients._send("radarr", "GET", f"{arr.url}/api/v3/movie/lookup/tmdb",
-                                    headers={"X-Api-Key": arr.key}, params={"tmdbId": tmdb_id})
+        movie = await _arr_call(clients, "radarr", arr, "GET", "/movie/lookup/tmdb", params={"tmdbId": tmdb_id})
         movie |= {
             "qualityProfileId": server["activeProfileId"],
             "rootFolderPath": server["activeDirectory"],
@@ -442,30 +450,25 @@ async def add_to_arr_directly(clients: Clients, settings: Settings, media_type: 
             "minimumAvailability": server.get("minimumAvailability") or "released",
             "addOptions": {"searchForMovie": True},
         }
-        return await clients._send("radarr", "POST", f"{arr.url}/api/v3/movie",
-                                   headers={"X-Api-Key": arr.key}, json=movie)
+        return await _arr_call(clients, "radarr", arr, "POST", "/movie", json=movie)
 
     arr = settings.sonarr[lang]
     d = await tmdb.details(clients, "tv", tmdb_id)
     tvdb = (d.get("externalIds") or {}).get("tvdbId")
     if not tvdb:
         raise HTTPException(404, t("Show unknown to TheTVDB, it cannot be added"))
-    existing = await clients._send("sonarr", "GET", f"{arr.url}/api/v3/series",
-                                   headers={"X-Api-Key": arr.key}, params={"tvdbId": tvdb})
+    existing = await _arr_call(clients, "sonarr", arr, "GET", "/series", params={"tvdbId": tvdb})
     if existing:
         series = existing[0]
         for s in series["seasons"]:
             if s["seasonNumber"] in seasons:
                 s["monitored"] = True
         series["monitored"] = True
-        await clients._send("sonarr", "PUT", f"{arr.url}/api/v3/series/{series['id']}",
-                            headers={"X-Api-Key": arr.key}, json=series)
+        await _arr_call(clients, "sonarr", arr, "PUT", f"/series/{series['id']}", json=series)
         for n in seasons:
-            await clients._send("sonarr", "POST", f"{arr.url}/api/v3/command", headers={"X-Api-Key": arr.key},
-                                json={"name": "SeasonSearch", "seriesId": series["id"], "seasonNumber": n})
+            await _arr_call(clients, "sonarr", arr, "POST", "/command", json={"name": "SeasonSearch", "seriesId": series["id"], "seasonNumber": n})
         return {"id": series["id"]}
-    lookup = await clients._send("sonarr", "GET", f"{arr.url}/api/v3/series/lookup",
-                                 headers={"X-Api-Key": arr.key}, params={"term": f"tvdb:{tvdb}"})
+    lookup = await _arr_call(clients, "sonarr", arr, "GET", "/series/lookup", params={"term": f"tvdb:{tvdb}"})
     if not lookup:
         raise HTTPException(404, t("Show not found in Sonarr"))
     series = lookup[0]
@@ -483,5 +486,4 @@ async def add_to_arr_directly(clients: Clients, settings: Settings, media_type: 
         # Same options as Seerr: season flags decide what is monitored.
         "addOptions": {"searchForMissingEpisodes": True, "ignoreEpisodesWithFiles": True},
     }
-    return await clients._send("sonarr", "POST", f"{arr.url}/api/v3/series",
-                               headers={"X-Api-Key": arr.key}, json=series)
+    return await _arr_call(clients, "sonarr", arr, "POST", "/series", json=series)

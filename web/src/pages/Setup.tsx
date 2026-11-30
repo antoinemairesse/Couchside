@@ -1,7 +1,7 @@
 // Setup wizard (first run) and Admin → Settings: Jellyfin, Seerr, the Sonarr / Radarr found through Seerr, versions.
 // Everything is tested by the API before it is saved (api/couchside/setup.py).
-import { useEffect, useMemo, useState } from 'react'
-import { apiCall, friendly, initConfig, session } from '../api'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api, friendly, initConfig, session } from '../api'
 import { Chip, Logo } from '../components/ui'
 import { getLang, setLang, t } from '../i18n'
 import { go } from '../router'
@@ -29,6 +29,10 @@ const EMPTY: Conf = {
 }
 const CODE_KEY = 'couchside.setup-code'
 const DRAFT_KEY = 'couchside.setup-draft'     // survives a language switch (the whole app is redrawn)
+// Admin → Settings keeps no draft (it starts from what is saved): what was typed is handed over to the page redrawn by
+// a language switch only, or the switch threw it away.
+const RELANG_KEY = 'couchside.setup-relang'
+const relangConf = (): Conf | null => { try { return JSON.parse(sessionStorage.getItem(RELANG_KEY) || 'null') } catch { return null } }
 
 function draft<T>(k: string, fallback: T): T {
   try { const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || '{}'); return k in d ? d[k] as T : fallback } catch { return fallback }
@@ -72,9 +76,12 @@ function propose(servers: Server[], libraries: Library[]): VersionConf[] {
 export function SetupPage() {
   const editing = session.configured
   const [code, setCode] = useState(() => { try { return sessionStorage.getItem(CODE_KEY) ?? '' } catch { return '' } })
-  const [codeOk, setCodeOk] = useState(editing)
-  const [conf, setConf] = useState<Conf>(() => (editing ? EMPTY : draft('conf', EMPTY)))
-  const [loaded, setLoaded] = useState(!editing)
+  // A code already accepted in this tab (kept until the save): a language switch redraws the page, and it asked for
+  // the code again, hiding everything typed until then.
+  const [codeOk, setCodeOk] = useState(() => editing || !!code)
+  const [relang] = useState(() => (editing ? relangConf() : null))
+  const [conf, setConf] = useState<Conf>(() => (editing ? relang ?? EMPTY : draft('conf', EMPTY)))
+  const [loaded, setLoaded] = useState(!editing || !!relang)
   const [jfStatus, setJfStatus] = useState<Status>(null)
   const [admin, setAdmin] = useState({ user: '', pw: '', key: '' })
   const [useKey, setUseKey] = useState(false)
@@ -94,16 +101,21 @@ export function SetupPage() {
 
   const headers = useMemo((): Record<string, string> => (editing ? {} : { 'X-Setup-Code': code.trim().toUpperCase() }), [editing, code])
   const call = <T,>(path: string, body?: unknown, method = 'POST') =>
-    apiCall<T>('/api/setup' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+    api<T>('/api/setup' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
 
   const step = async <T,>(name: string, f: () => Promise<T>): Promise<T | null> => {
     setBusy(name); setError(null)
     try { return await f() } catch (e) { setError(friendly(e)); return null } finally { setBusy(null) }
   }
 
-  // Admin → Settings: start from what is saved.
+  // Admin → Settings: start from what is saved (or from what was typed before a language switch).
   useEffect(() => {
     if (!editing) return
+    try { sessionStorage.removeItem(RELANG_KEY) } catch { /* storage blocked */ }
+    if (relang) {
+      call<Library[]>('/libraries', { url: relang.jellyfin.url }).then(setLibraries).catch(() => setLibraries([]))
+      return
+    }
     call<Conf>('', undefined, 'GET').then(c => {
       setConf({ ...EMPTY, ...c, versions: c.versions ?? [] })
       setLoaded(true)
@@ -152,9 +164,10 @@ export function SetupPage() {
     }
   })
 
-  const save = () => step('save', async () => {
-    const body = { ...conf, language: getLang() }
-    await call('', body, 'PUT')
+  const saving = useRef(false)      // one save at a time (another step ending meanwhile re-enabled the button)
+  const save = () => !saving.current && step('save', async () => {
+    saving.current = true
+    try { await call('', { ...conf, language: getLang() }, 'PUT') } catch (e) { saving.current = false; throw e }
     try { sessionStorage.removeItem(CODE_KEY); sessionStorage.removeItem(DRAFT_KEY) } catch { /* storage blocked */ }
     await initConfig()
     setDone(true)
@@ -183,7 +196,10 @@ export function SetupPage() {
       <header className="setup-head">
         <Logo height="calc(30 * var(--dp))" />
         <div className="setup-langs">
-          {(['en', 'fr'] as const).map(l => <Chip key={l} on={getLang() === l} onClick={() => setLang(l)}>{l === 'en' ? 'English' : 'Français'}</Chip>)}
+          {(['en', 'fr'] as const).map(l => <Chip key={l} on={getLang() === l} onClick={() => {
+            if (editing && loaded && l !== getLang()) try { sessionStorage.setItem(RELANG_KEY, JSON.stringify(conf)) } catch { /* storage blocked */ }
+            setLang(l)
+          }}>{l === 'en' ? 'English' : 'Français'}</Chip>)}
         </div>
       </header>
       <h1 className="setup-title">{editing ? t('Settings') : t('Welcome to Couchside')}</h1>
@@ -265,7 +281,10 @@ export function SetupPage() {
                       <option value="fr">{t('Dubbed in French')}</option>
                       <option value="en">{t('Dubbed in English')}</option>
                     </select>
-                    <button className="btn btn-secondary" onClick={() => set(c => { c.versions.splice(i, 1); return c })}><span>{t('Remove')}</span></button>
+                    <button className="btn btn-secondary" onClick={() => {
+                      set(c => { c.versions.splice(i, 1); return c })
+                      setTests({})     // keyed by position: the results would move to the next version
+                    }}><span>{t('Remove')}</span></button>
                   </div>
                 )}
                 {(['radarr', 'sonarr', 'bazarr'] as const).map(kind => {
@@ -332,7 +351,7 @@ export function SetupPage() {
         </section>
 
         <div className="setup-save">
-          <button className="btn btn-primary" disabled={!canSave || busy === 'save'} onClick={save}>
+          <button className="btn btn-primary" disabled={!canSave || busy !== null} onClick={save}>
             <span>{busy === 'save' ? t('Testing everything…') : t('Save and start')}</span></button>
           {editing && <button className="btn btn-secondary" onClick={() => go('/admin')}><span>{t('Cancel')}</span></button>}
           {jfToken === null && !editing && <span className="muted">{t('Sign in to Jellyfin first (step 1).')}</span>}

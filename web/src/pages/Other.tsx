@@ -1,23 +1,16 @@
 // My requests, Calendar, Settings.
 import { useEffect, useRef, useState } from 'react'
 import { AVATARS, Api, Jellyfin, avatarUrl, displayName, formatEta, friendly, image, rememberMe, removeProfile, selectProfile, session, versionLabel } from '../api'
-import type { CalendarEntry, Card, LetterboxdStatus, Me } from '../types'
-import { Avatar, Button, Chip, ErrorBox, LangTag, Loading, Progress } from '../components/ui'
-import { go } from '../router'
+import type { CalendarEntry, LetterboxdStatus, Me } from '../types'
+import { Avatar, Button, Chip, ErrorBox, LangTag, Loading, Progress, requestColor } from '../components/ui'
+import { go, titlePath } from '../router'
 import { disablePush, enablePush, currentSubscription, isIos, pushSupported, standalone } from '../push'
-import { openCard } from './Home'
+import { openCard } from '../play'
 import { getLang, locale, setLang, t, tn } from '../i18n'
+import { usePolling } from '../hooks'
 
 export function RequestsPage() {
-  const [items, setItems] = useState<Card[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let alive = true
-    const load = () => Api.requests().then(x => { if (alive) { setItems(x); setError(null) } }).catch(e => alive && setError(friendly(e)))
-    load()
-    const timer = setInterval(load, 15000)   // live progress while the page is open
-    return () => { alive = false; clearInterval(timer) }
-  }, [])
+  const { data: items, error } = usePolling(Api.requests, 15000)   // live progress while the page is open
   return (
     <div className="page">
       <h1 className="page-title">{t('My requests')}</h1>
@@ -27,8 +20,7 @@ export function RequestsPage() {
         <div className="list">
           {items.map((c, i) => {
             const r = c.request
-            const color = r?.status === 'available' ? 'var(--green)' : r?.status === 'downloading' ? 'var(--blue)'
-              : ['not_found', 'failed', 'declined'].includes(r?.status ?? '') ? 'var(--amber)' : 'var(--dim)'
+            const color = requestColor(r?.status)
             return (
               <button key={`${i}-${c.key}`} className="list-row" onClick={() => openCard(c)}>
                 {c.poster ? <img className="list-poster" src={image(c.poster)} alt="" /> : <div className="list-poster" />}
@@ -75,7 +67,7 @@ export function CalendarPage() {
             return (
               <div key={i}>
                 {header && <div className="day">{label.charAt(0).toUpperCase() + label.slice(1)}</div>}
-                <button className="list-row small" onClick={() => go('/title/' + e.key + (e.season ? `?s=${e.season}` : ''))}>
+                <button className="list-row small" onClick={() => go(titlePath(e.key, e.season))}>
                   {e.poster ? <img className="list-poster" src={e.poster} alt="" /> : <div className="list-poster" />}
                   <div className="list-text">
                     <div className="list-title"><span>{e.title}</span></div>
@@ -129,7 +121,7 @@ export function SettingsPage({ onChange }: { onChange: () => void }) {
           <div className="avatar-grid">
             {AVATARS.map(a => (
               <button key={a} className={`avatar-choice ${a === me.avatar ? 'on' : ''}`} onClick={() => { setPicking(false); save({ ...me.prefs, avatar: a }) }}>
-                <img src={avatarUrl(a)!} alt={`Avatar ${a}`} loading="lazy" />
+                <img src={avatarUrl(a)!} alt={t('Avatar {n}', { n: a })} loading="lazy" />
               </button>
             ))}
           </div>

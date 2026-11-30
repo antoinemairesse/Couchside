@@ -1,9 +1,9 @@
 """Dead requests: the files are gone and Radarr/Sonarr no longer look for them, but the request still says "approved".
 
-Seerr never closes the VO requests (its VO libraries are not scanned), and keeps a request "approved" after its files
-are deleted or lost. Such a request blocks the title: the app shows « Demandé » with no button, and Seerr refuses a
-new request (409 for a film, 202 "no seasons" for a series): a film deleted to get it again in 4K, or a season lost
-with a dead disk, could not be asked again.
+Seerr never closes the requests of servers whose libraries it does not scan (a second version's), and keeps a request
+"approved" after its files are deleted or lost. Such a request blocks the title: the app shows "Requested" with no
+button, and Seerr refuses a new request (409 for a film, 202 "no seasons" for a series): a film deleted to get it
+again in 4K, or a season lost with a dead disk, could not be asked again.
 
 A request is dead when, in its own language, the title is gone from Radarr/Sonarr, or it has an aired episode or
 the film without a file that is not monitored any more, and nothing it covers is still wanted (monitored without a
@@ -17,7 +17,6 @@ import datetime as dt
 import json
 import logging
 import time
-from typing import Any
 
 from . import store
 from . import seasons as season_map
@@ -43,7 +42,7 @@ async def _arrs(clients: Clients) -> dict[tuple[str, str], tuple[dict[int, dict]
     library must never read as "removed from Radarr"."""
     async def one(kind: str, lang: str):
         extra = {"includeMovie": "true"} if kind == "radarr" else {"includeSeries": "true"}
-        items, queue = await asyncio.gather(clients.arr(kind, lang, "/movie" if kind == "radarr" else "/shows"),
+        items, queue = await asyncio.gather(clients.arr(kind, lang, "/movie" if kind == "radarr" else "/series"),
                                             clients.arr(kind, lang, "/queue", pageSize=1000, **extra))
         lib = {m["tmdbId"]: m for m in items or [] if m.get("tmdbId")}
         queued = {(r.get("movie") or r.get("series") or {}).get("tmdbId") for r in (queue or {}).get("records") or []}
@@ -98,6 +97,8 @@ async def reap(clients: Clients, settings: Settings, only: set[tuple[str, int, s
             if r.get("status") != 2 or r.get("is4k") or not tmdb_id or media_type not in ("movie", "tv"):
                 continue
             lang = settings.version_of(media_type, r.get("serverId"))
+            if not settings.manages(media_type, r.get("serverId")):
+                continue     # a Seerr server no version declares: its titles are not in our Radarr/Sonarr
             if lang not in (settings.radarr if media_type == "movie" else settings.sonarr):
                 continue
             if only is not None:

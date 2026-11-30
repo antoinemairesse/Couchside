@@ -8,7 +8,7 @@ from . import store
 from .cache import cache
 from .clients import Clients, Upstream
 
-LANG = "fr"
+LANG = "en"         # the instance's language, set by main.boot()
 
 # TMDB release types: 1 premiere, 2 limited theatrical, 3 theatrical, 4 digital, 5 physical, 6 TV.
 THEATRICAL, HOME = {1, 2, 3}, {4, 5, 6}
@@ -18,14 +18,16 @@ def today() -> str:
     return dt.date.today().isoformat()
 
 
-async def details(clients: Clients, media_type: str, tmdb_id: int, lang: str = LANG) -> dict:
+async def details(clients: Clients, media_type: str, tmdb_id: int, lang: str | None = None) -> dict:
+    lang = lang or LANG      # read at call time: main.boot() sets LANG after this module is imported
     async def load() -> dict:
         return await clients.seerr("GET", f"/{media_type}/{tmdb_id}", params={"language": lang})
 
     return await cache.get(("tmdb", media_type, tmdb_id) + ((lang,) if lang != LANG else ()), 3 * 3600, load)
 
 
-async def season(clients: Clients, tmdb_id: int, number: int, lang: str = LANG) -> dict:
+async def season(clients: Clients, tmdb_id: int, number: int, lang: str | None = None) -> dict:
+    lang = lang or LANG
     async def load() -> dict:
         return await clients.seerr("GET", f"/tv/{tmdb_id}/season/{number}", params={"language": lang})
 
@@ -56,10 +58,12 @@ async def recommendations(clients: Clients, media_type: str, tmdb_id: int, pages
     return await cache.get(("tmdb-reco", media_type, tmdb_id, pages), 6 * 3600, load)
 
 
-async def discover(clients: Clients, what: str, pages: int = 1, language: str | None = LANG) -> list[dict]:
+async def discover(clients: Clients, what: str, pages: int = 1, language: str | None = "") -> list[dict]:
     """Seerr's discover lists. For /discover/movies and /discover/tv, `language` FILTERS on the original language
-    (fr = French productions only): pass None to get what is popular everywhere."""
+    (fr = French productions only): pass None to get what is popular everywhere ("" = the instance's language)."""
     import asyncio
+    if language == "":
+        language = LANG
 
     async def page(n: int) -> list[dict]:
         try:

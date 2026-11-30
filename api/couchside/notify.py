@@ -73,7 +73,7 @@ async def collect(clients: Clients, settings: Settings, user: User) -> list[dict
         try:
             for card in await requests.my_requests(clients, user, limit=30):
                 req = card.get("request") or {}
-                created = requests._parse(req.get("createdAt"))
+                created = requests.parse_time(req.get("createdAt"))
                 if req.get("status") == "available" and created and created >= cutoff - dt.timedelta(days=16):
                     p = {"kind": "ready", "title": t("Ready to watch"), "body": t("{title} is available", title=card.get('title')),
                          "key": card["key"], "image": card.get("backdrop") or card.get("poster"), "name": card.get("title")}
@@ -84,13 +84,13 @@ async def collect(clients: Clients, settings: Settings, user: User) -> list[dict
         # 2. New episodes of series this person watches (added to the server in the last 14 days, not seen yet).
         try:
             idx = await library.index(clients, user)
-            followed = set(await features._followed_series(clients, settings, user, idx))
+            followed = set(await features.followed_series(clients, settings, user, idx))
             latest = await clients.jf_get(user.token, "/Items", userId=user.id, recursive="true", includeItemTypes="Episode",
                                           sortBy="DateCreated", sortOrder="Descending", limit=150, isPlayed="false",
                                           fields="DateCreated,ProviderIds", enableImageTypes="Primary,Thumb,Backdrop",
                                           enableUserData="true")
             # Only what comes after where the person got to (not specials, not an older season re-added).
-            hist = await features._history_tmdb(clients, settings, user, idx)
+            hist = await features.history_tmdb(clients, settings, user, idx)
             furthest = {t: max((sn, max(eps)) for sn, eps in h.episodes.items() if eps) for t, h in hist.items() if h.episodes}
             async def _from(entry: library.Entry) -> tuple[int, int]:
                 """Where the person is in this series: its next episode to watch (anything before is not news)."""
@@ -112,7 +112,9 @@ async def collect(clients: Clients, settings: Settings, user: User) -> list[dict
                 if ep.get("SeriesId") != entry.pick(user.prefs.lang)[1]["Id"]:   # the copy this person watches only
                     continue
                 s, e = ep.get("ParentIndexNumber"), ep.get("IndexNumber")
-                if not s or e is None or (s, e) <= furthest.get(entry.tmdb, (0, 0)) or (s, e) <= await _from(entry):
+                # The next episode itself is news (when it arrives NextUp points at it), unless already started.
+                if not s or e is None or (s, e) <= furthest.get(entry.tmdb, (0, 0)) or (s, e) < await _from(entry) \
+                        or (ep.get("UserData") or {}).get("PlaybackPositionTicks"):
                     continue
                 if not _known(user, f"ep:{entry.key}:{s}:{e}"):
                     groups.setdefault(entry.key, []).append(ep)

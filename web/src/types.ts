@@ -144,17 +144,17 @@ export interface Me {
   prefs: Prefs
   avatar?: string
   letterboxd?: boolean      // this profile can link Letterboxd
-  canSubtitles?: boolean    // may download subtitles in the player (Admin → Comptes)
+  canSubtitles?: boolean    // may download subtitles in the player (Administration → Accounts)
 }
 
-/** Admin → Comptes (GET /api/admin/accounts). */
+/** Administration → Accounts (GET /api/admin/accounts). */
 export interface Account {
   id: string; name: string; isAdmin: boolean; disabled: boolean; hasPassword: boolean
   langs: string[]; subtitles: boolean; lastActivity: string | null; seerr: boolean; autoApprove: boolean
   lang: string; avatar: string
 }
 
-/** Player → « Plus de sous-titres » (GET /api/subtitles/{itemId}). */
+/** Player → "More subtitles" (GET /api/subtitles/{itemId}). */
 export interface SubtitleResult {
   id: string; name: string; provider: string; score: number | null
   match: 'exact' | 'close' | null; matchText: string | null; fpsWarning: string | null
@@ -165,7 +165,7 @@ export interface SubtitleSearch {
   existing: { index: number; language: string | null; title: string | null; external: boolean; canSync: boolean; canDelete: boolean }[]
 }
 
-/** Paramètres → Letterboxd (GET /api/letterboxd). */
+/** Settings → Letterboxd (GET /api/letterboxd). */
 export interface LetterboxdStatus {
   username: string | null; importedAt: number | null; syncedAt: number | null
   counts: { films: number; watched: number; rated: number; fiveStars: number; liked: number; watchlist: number }

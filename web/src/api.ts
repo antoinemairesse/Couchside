@@ -1,5 +1,5 @@
 // Session (profiles in this browser), Couchside API and direct Jellyfin calls.
-import type { Account, SubtitleSearch, LiveSession, PartyInfo, AdminRequest, CalendarEntry, Card, Details, Episode, Home, Issue, LetterboxdStatus, LibraryPage, Me, News, Prefs, Quality, AfterPick, SearchResult, ServerLoadInfo, Stats, StatsOverview, StatsPeriod, StorageItem, Storage } from './types'
+import type { Account, SubtitleSearch, LiveSession, PartyInfo, PartySummary, AdminRequest, CalendarEntry, Card, Details, Episode, Home, Issue, LetterboxdStatus, LibraryPage, Me, News, Prefs, Quality, AfterPick, SearchResult, ServerLoadInfo, Stats, StatsOverview, StatsPeriod, StorageItem, Storage } from './types'
 import { decimal, locale, t } from './i18n'
 
 export interface Profile {
@@ -106,13 +106,21 @@ async function parse<T>(r: Response): Promise<T> {
 
 // ---------- Couchside API (same origin) ----------
 
-async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** A Couchside API call; `init.headers` add to (or override) the JSON and profile ones (setup wizard: the setup code). */
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (session.current) headers.Authorization = `Bearer ${session.current.token}`
   return parse<T>(await fetch(path, { ...init, headers: { ...headers, ...(init.headers as object) } }))
 }
 
-export interface VersionInfo { id: string; label: string; dubbed: boolean; audio: string }
+/** A title's TMDB extras (similar, after, trailer): "movie:603" → /api/item/movie/603/<what>. Titles known only to
+ *  Jellyfin ("jf:<id>") have none, so `none` comes back without a request. */
+function itemExtra<T>(key: string, what: string, none: T): Promise<T> {
+  const [type, id] = key.split(':', 2)
+  return type === 'jf' ? Promise.resolve(none) : api<T>(`/api/item/${encodeURIComponent(type)}/${encodeURIComponent(id ?? '')}/${what}`)
+}
+
+interface VersionInfo { id: string; label: string; dubbed: boolean; audio: string }
 
 export async function initConfig() {
   const cfg = await api<{ configured: boolean; language: string; jellyfin: { lan: string; public: string }; api?: { public?: string };
@@ -134,25 +142,17 @@ export const Api = {
   home: (fast = false) => api<Home>(fast ? '/api/home?part=fast' : '/api/home'),
   details: async (key: string): Promise<Details> => {
     const [type, id] = key.split(':', 2)
-    const d = await api<Details>(type === 'jf' ? `/api/item/jf/${id}` : `/api/item/${type}/${id}`)
+    // Encoded: the key comes from the address, and "../" in it reached other API paths with the profile's token.
+    const d = await api<Details>(`/api/item/${encodeURIComponent(type)}/${encodeURIComponent(id ?? '')}`)
     // Films come without "seasons" (and some titles without genres/cast): lists default to empty, like the TV app's
-    // models do. Reading them as-is crashed every film page (blank page, nothing to play, "Au hasard" grey page).
+    // models do. Reading them as-is crashed every film page (blank page, nothing to play, "Surprise me" grey page).
     return { ...d, seasons: d.seasons ?? [], genres: d.genres ?? [], cast: d.cast ?? [], requestLangs: d.requestLangs ?? [] }
   },
-  similar: (key: string) => {
-    const [type, id] = key.split(':', 2)
-    return type === 'jf' ? Promise.resolve([] as Card[]) : api<Card[]>(`/api/item/${type}/${id}/similar`)
-  },
+  similar: (key: string) => itemExtra<Card[]>(key, 'similar', []),
   /** "Continue with…" at the end of a movie / a show's last episode (api features.after). */
-  after: (key: string) => {
-    const [type, id] = key.split(':', 2)
-    return type === 'jf' ? Promise.resolve({ card: null } as AfterPick) : api<AfterPick>(`/api/item/${type}/${id}/after`)
-  },
+  after: (key: string) => itemExtra<AfterPick>(key, 'after', { card: null }),
   /** The YouTube trailer key, for the hover preview on computers. */
-  trailerKey: (key: string) => {
-    const [type, id] = key.split(':', 2)
-    return type === 'jf' ? Promise.resolve({ key: null }) : api<{ key: string | null }>(`/api/item/${type}/${id}/trailer`)
-  },
+  trailerKey: (key: string) => itemExtra<{ key: string | null }>(key, 'trailer', { key: null }),
   quality: (key: string) => api<Quality[]>(`/api/quality/${encodeURIComponent(key)}`),
   /** A season's episodes from TMDB merged with the server's (missing ones included). */
   season: (tmdbId: number, season: number) => api<Episode[]>(`/api/item/tv/${tmdbId}/season/${season}`),
@@ -189,11 +189,11 @@ export const Api = {
   pushSubscribe: (subscription: PushSubscriptionJSON) => api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription }) }),
   pushUnsubscribe: (endpoint: string) => api('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint }) }),
   pushTest: () => api<{ sent: number }>('/api/push/test', { method: 'POST', body: '{}' }),
-  /** 👎 / 👍 / 👍👍 and "Déjà vu ailleurs" (recommendations). */
+  /** 👎 / 👍 / 👍👍 and "Seen elsewhere" (recommendations). */
   feedback: (key: string, rating: -1 | 1 | 2 | null, seen: boolean) =>
     api(`/api/feedback/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ rating, seen }) }),
   admin: {
-    live: () => api<{ playing: LiveSession[]; recent: LiveSession[]; now: number }>('/api/admin/live'),
+    live: () => api<{ playing: LiveSession[]; recent: LiveSession[]; parties?: PartySummary[]; now: number }>('/api/admin/live'),
     issues: () => api<Issue[]>('/api/admin/issues'),
     resolve: (id: number, resolved: boolean) => api(`/api/admin/issues/${id}`, { method: 'POST', body: JSON.stringify({ resolved }) }),
     requests: () => api<AdminRequest[]>('/api/admin/requests'),
@@ -222,11 +222,11 @@ export const Api = {
   myList: (key: string, present: boolean) => api(`/api/mylist/${encodeURIComponent(key)}`, { method: present ? 'PUT' : 'DELETE' }),
   myListCards: () => api<Card[]>('/api/mylist'),
   server: () => api<ServerLoadInfo>('/api/server'),
-  stats: (period: StatsPeriod, user?: string | null) => api<Stats>(`/api/stats?period=${period}${user ? '&user=' + user : ''}`),
+  stats: (period: StatsPeriod, user?: string | null) => api<Stats>(`/api/stats?period=${period}${user ? '&user=' + encodeURIComponent(user) : ''}`),
   statsOverview: (period: StatsPeriod) => api<StatsOverview>(`/api/admin/stats?period=${period}`),
 }
 
-/** "Ma liste" keys of the current profile (from the home page and title pages), shared by every button. */
+/** "My list" keys of the current profile (from the home page and title pages), shared by every button. */
 export const myList = {
   keys: new Set<string>(),
   listeners: new Set<() => void>(),
@@ -305,30 +305,12 @@ export function profileFromAuth(auth: AuthResult, deviceId: string): Profile {
   }
 }
 
-// ---------- language helpers ----------
+// ---------- formatting helpers ----------
 
-const ISO3_TO_2: Record<string, string> = {
-  fre: 'fr', fra: 'fr', eng: 'en', jpn: 'ja', spa: 'es', ger: 'de', deu: 'de', ita: 'it', kor: 'ko',
-  chi: 'zh', zho: 'zh', por: 'pt', rus: 'ru', dut: 'nl', nld: 'nl', swe: 'sv', dan: 'da', nor: 'no',
-  pol: 'pl', tur: 'tr', hin: 'hi', ara: 'ar', heb: 'he', fin: 'fi',
-}
-
-export function lang2(code?: string | null): string | null {
-  if (!code) return null
-  const c = code.toLowerCase()
-  return ISO3_TO_2[c] ?? c.slice(0, 2)
-}
-
+/** "850 GB", "1.4 TB": disk space and what requests weigh. */
 export function gigabytes(bytes: number) {
   const gb = bytes / 1e9
   return gb >= 1000 ? `${decimal(gb / 1000)} ${t('TB')}` : `${Math.round(gb)} ${t('GB')}`
-}
-
-/** "1.4 GB", "850 MB", "26 GB": file sizes (one decimal under 10 GB). */
-export function fileSize(bytes: number) {
-  const gb = bytes / 1e9
-  if (gb < 1) return `${Math.max(1, Math.round(bytes / 1e6))} ${t('MB')}`
-  return gb < 10 ? `${decimal(gb)} ${t('GB')}` : gigabytes(bytes)
 }
 
 export function formatEta(iso?: string | null): string | null {
@@ -340,6 +322,3 @@ export function formatEta(iso?: string | null): string | null {
   if (minutes < 1440) return t('{h} h {m} min left', { h: Math.floor(minutes / 60), m: minutes % 60 })
   return t('done by {date}', { date: new Date(iso).toLocaleString(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) })
 }
-
-/** Couchside API call with extra headers (setup wizard: the setup code). */
-export const apiCall = <T,>(path: string, init: RequestInit = {}) => api<T>(path, init)

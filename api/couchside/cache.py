@@ -118,3 +118,17 @@ class TTLCache:
 
 
 cache = TTLCache()
+
+
+async def prefetch(coros: list, limit: int = 8) -> None:
+    """Warm the caches concurrently (bounded); errors are ignored here and surface later if needed."""
+    sem = asyncio.Semaphore(limit)
+
+    async def one(c: Any) -> None:
+        async with sem:
+            try:
+                await c
+            except Exception:  # noqa: BLE001 - the caller asks again and gets the error then
+                pass
+
+    await asyncio.gather(*(one(c) for c in coros))

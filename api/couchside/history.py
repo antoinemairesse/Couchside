@@ -14,6 +14,8 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
 
+from . import jellyfin_db
+
 # An episode's key: its series' IMDb id (tt + 7 or 8 digits) or TVDB id (4+ digits), then season and episode on 3
 # digits each. Films have keys too (IMDb "tt0062622", TMDB "1339713"): too short to be read as episodes.
 EPISODE_KEY = re.compile(r"^(tt\d{7,8}|\d{4,})(\d{3})(\d{3})$")
@@ -27,17 +29,12 @@ class SeriesHistory:
     last_played: str = ""
 
 
-def _dashed(uid: str) -> str:
-    u = uid.replace("-", "").upper()
-    return f"{u[:8]}-{u[8:12]}-{u[12:16]}-{u[16:20]}-{u[20:]}"
-
-
 def _read(db_path: str, user_id: str) -> dict[str, SeriesHistory]:
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    conn = jellyfin_db.connect(db_path)
     try:
         rows = conn.execute(
             "SELECT CustomDataKey, LastPlayedDate FROM UserData WHERE Played=1 AND UserId=?",
-            (_dashed(user_id),),
+            (jellyfin_db.dashed(user_id),),
         ).fetchall()
     finally:
         conn.close()
@@ -59,7 +56,7 @@ def _read(db_path: str, user_id: str) -> dict[str, SeriesHistory]:
     return out
 
 
-def _merge_aliases(hist: dict[str, SeriesHistory], provider_to_tmdb: dict[str, int]) -> dict[int, SeriesHistory]:
+def merge_aliases(hist: dict[str, SeriesHistory], provider_to_tmdb: dict[str, int]) -> dict[int, SeriesHistory]:
     """Each episode is stored under both its TVDB and IMDb key; merge them per TMDB id."""
     merged: dict[int, SeriesHistory] = {}
     for skey, h in hist.items():
@@ -80,7 +77,7 @@ def db_available(db_path: str) -> bool:
     if not os.path.isfile(db_path):
         return False
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        conn = jellyfin_db.connect(db_path, timeout=5)
         try:
             conn.execute("SELECT CustomDataKey, LastPlayedDate, Played, UserId FROM UserData LIMIT 1").fetchall()
         finally:
@@ -126,4 +123,4 @@ async def series_history(db_path: str, user_id: str, clients=None, token: str | 
 
 
 async def by_tmdb(db_path: str, user_id: str, provider_to_tmdb: dict[str, int]) -> dict[int, SeriesHistory]:
-    return _merge_aliases(await series_history(db_path, user_id), provider_to_tmdb)
+    return merge_aliases(await series_history(db_path, user_id), provider_to_tmdb)

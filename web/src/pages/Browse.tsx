@@ -2,9 +2,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Api, friendly, session } from '../api'
 import type { Card, LibraryPage, SearchResult } from '../types'
-import { ErrorBox, FilterMenu, Loading, PosterCard } from '../components/ui'
+import { ErrorBox, FilterMenu, Loading, PosterCard, genreOptions } from '../components/ui'
 import { Icon } from '../components/icons'
-import { openCard } from './Home'
+import { openCard } from '../play'
 import { t, tn } from '../i18n'
 
 // Functions, not constants: the labels follow the interface language.
@@ -18,9 +18,9 @@ const lbFilters = (): { value: string | null; label: string }[] => [{ value: nul
   { value: 'liked', label: t('♥ Liked') }, { value: 'watched', label: t('Already seen') },
   { value: 'unwatched', label: t('Not seen yet') }, { value: 'watchlist', label: t('My watchlist') }]
 const lbShort = (k: string) => ({ '5': '★★★★★', '4.5': t('★★★★½ and +'), '4': t('★★★★ and +'), liked: '♥',
-  watched: t('Already seen'), unwatched: t('Not seen yet'), watchlist: 'Watchlist' } as Record<string, string>)[k]
+  watched: t('Already seen'), unwatched: t('Not seen yet'), watchlist: t('Watchlist') } as Record<string, string>)[k]
 
-/** What Films / Séries showed, so coming back from a title page shows the same filters and list at once (the TV keeps
+/** What Movies / Shows showed, so coming back from a title page shows the same filters and list at once (the TV keeps
  *  the same in TabMemory). Forgotten when the profile changes. */
 type BrowseMemory = { sort: string; genre: string | null; minRating: number | null; lb: string | null; quality: string | null; page: LibraryPage | null; genres: string[]
   discover: Card[]; next: number; more: boolean }
@@ -70,14 +70,14 @@ export function BrowsePage({ type }: { type: 'movie' | 'tv' }) {
         <h1 className="page-title">{type === 'tv' ? t('Shows') : t('Movies')}</h1>
         <div className="filters">
           <FilterMenu title={t('Genres')} label={genre ?? t('Genres')} active={!!genre} value={genre} columns={3} onChange={setGenre}
-            options={[{ value: null as string | null, label: t('All genres') }, ...genres.map(g => ({ value: g as string | null, label: g }))]} />
+            options={genreOptions(genres)} />
           <FilterMenu title={t('Sort by')} label={t('Sort: {s}', { s: sorts.find(o => o.value === sort)?.label ?? '' })} active={sort !== 'added'}
             value={sort} options={sorts} onChange={setSort} />
           <FilterMenu title={t('Rating')} label={minRating ? t('Rating: {n} and up', { n: minRating }) : t('All ratings')} active={!!minRating}
             value={minRating} options={ratingFilters()} onChange={setMinRating} />
           <FilterMenu title={t('Quality')} label={quality ? '4K' : t('All qualities')} active={!!quality} value={quality}
             options={[{ value: null as string | null, label: t('All qualities') }, { value: '4k' as string | null, label: '4K' }]} onChange={setQuality} />
-          {lbOn && <FilterMenu title="Letterboxd" label={lb ? `Letterboxd : ${lbShort(lb)}` : 'Letterboxd'} active={!!lb}
+          {lbOn && <FilterMenu title="Letterboxd" label={lb ? t('Letterboxd: {v}', { v: lbShort(lb) }) : 'Letterboxd'} active={!!lb}
             value={lb} options={lbFilters()} onChange={setLb} />}
           {(genre || minRating || lb || quality || sort !== 'added') && (
             <button className="freset" onClick={() => { setGenre(null); setMinRating(null); setLb(null); setQuality(null); setSort('added') }}>
@@ -170,7 +170,8 @@ export function SearchPage({ q }: { q: string }) {
   useEffect(() => {
     const query = text.trim()
     // Keep the address in sync without adding history entries (Back leaves the search page).
-    history.replaceState(history.state, '', '#/search' + (query ? '?q=' + encodeURIComponent(query) : ''))
+    // Safari throws after 100 calls in 30 s: the search page crashed while typing.
+    try { history.replaceState(history.state, '', '#/search' + (query ? '?q=' + encodeURIComponent(query) : '')) } catch { /* rate-limited */ }
     if (skipFirst.current) { skipFirst.current = false; return }
     const gen = ++generation.current
     if (query.length < 2) { setResult(null); setBusy(false); setExtra([]); setMore(false); return }

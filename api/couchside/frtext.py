@@ -59,7 +59,7 @@ async def _fill(clients) -> None:
         media_type, _, tmdb_id = key.partition(":")
         async with sem:
             try:
-                d = await tmdb.details(clients, media_type, int(tmdb_id))
+                d = await tmdb.details(clients, media_type, int(tmdb_id), "fr")     # French, whatever the instance speaks
                 texts[key] = {"t": (d.get("title") or d.get("name") or "").strip(), "o": (d.get("overview") or "").strip(),
                               "l": d.get("originalLanguage") or ""}
             except (Upstream, ValueError):

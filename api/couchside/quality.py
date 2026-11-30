@@ -1,4 +1,4 @@
-"""Picture, sound and file of what is on the server, as short French texts for the title pages and the episode lists.
+"""Picture, sound and file of what is on the server, as short texts (in the profile's language) for the title pages and the episode lists.
 
 The clients (web and TV) only display these texts: a wording change here needs no new TV version.
 """
@@ -8,7 +8,7 @@ import os
 import re
 from collections import Counter
 
-from .i18n import LANG, t, tn
+from .i18n import LANG, number, t, tn
 from .cache import cache
 from .clients import Clients
 from .users import User
@@ -29,15 +29,10 @@ SOURCES = (("Remux", r"remux"), ("WEB-DL", r"web-?dl"), ("WEBRip", r"web-?rip"),
            ("HDTV", r"hdtv"), ("DVD", r"dvd"), ("WEB", r"\bweb\b"))
 
 
-def _num(v: float, digits: int = 1) -> str:
-    s = f"{v:.{digits}f}".rstrip("0").rstrip(".") if digits else f"{v:.0f}"
-    return s.replace(".", ",") if LANG.get() == "fr" else s
-
-
 def size_text(n: int | None) -> str | None:
     if not n:
         return None
-    return f"{_num(n / 1e9)}{NB}{t('GB')}" if n >= 1e9 else f"{n / 1e6:.0f}{NB}{t('MB')}"
+    return f"{number(n / 1e9)}{NB}{t('GB')}" if n >= 1e9 else f"{n / 1e6:.0f}{NB}{t('MB')}"
 
 
 def _stream(item: dict, kind: str) -> dict | None:
@@ -121,7 +116,7 @@ def film(item: dict) -> dict | None:
     container = (m.get("Container") or "").split(",")[0].upper()
     return {"badge": badge(v), "video": video_text(v), "audio": audio_text(item),
             "file": " · ".join(x for x in (source_of(item), container, size_text(m.get("Size")),
-                                           f"{_num(rate / 1e6)}{NB}Mb/s" if rate else None) if x) or None}
+                                           f"{number(rate / 1e6)}{NB}Mb/s" if rate else None) if x) or None}
 
 
 def _top(counts: Counter, unit: str, limit: int = 3) -> str | None:
@@ -152,7 +147,7 @@ def series(items: list[dict]) -> dict | None:
 
 
 async def versions(clients: Clients, user: User, entry) -> list[dict]:
-    """Every version this person can see (VF, VO), the one that plays first."""
+    """Every version this person can see, the one that plays first."""
     played, _ = entry.pick(user.prefs.lang)
     out = []
     for lang, item in sorted(entry.versions.items(), key=lambda kv: kv[0] != played):

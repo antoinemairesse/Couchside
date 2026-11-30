@@ -20,7 +20,33 @@ def tn(n: int, one: str, many: str, **kw: object) -> str:
     return t(one if single else many, n=n, **kw)
 
 
+def number(v: float, digits: int = 1) -> str:
+    """A decimal number without trailing zeros, with the profile's decimal mark ("2.5" / "2,5")."""
+    s = f"{v:.{digits}f}".rstrip("0").rstrip(".") if digits else f"{v:.0f}"
+    return s.replace(".", ",") if LANG.get() == "fr" else s
+
+
 FR: dict[str, str] = {
+    "setup required": "configuration requise",
+    "wrong setup code": "code de configuration incorrect",
+    "administrators only": "réservé aux administrateurs",
+    "Jellyfin: an administrator's username or an API key is needed": "Jellyfin : il faut le nom d'utilisateur d'un administrateur ou une clé d'API",
+    "invalid settings": "réglages invalides",
+    "invalid id": "identifiant invalide",
+    "Jellyfin: this address does not answer like Jellyfin": "Jellyfin : cette adresse ne répond pas comme Jellyfin",
+    "Jellyfin: wrong username or password": "Jellyfin : nom d'utilisateur ou mot de passe incorrect",
+    "Jellyfin: this account is not an administrator": "Jellyfin : ce compte n'est pas administrateur",
+    "Jellyfin: wrong API key": "Jellyfin : clé d'API incorrecte",
+    "Jellyfin and Seerr are required": "Jellyfin et Seerr sont nécessaires",
+    "At least one Sonarr or Radarr is required": "Il faut au moins un Sonarr ou un Radarr",
+    "A library can belong to one version only": "Une bibliothèque ne peut appartenir qu'à une seule version",
+    "With several versions, each needs a name (for example VF and VO)": "Avec plusieurs versions, chacune a besoin d'un nom (par exemple VF et VO)",
+    "missing Jellyfin token": "jeton Jellyfin manquant",
+    "invalid Jellyfin token": "jeton Jellyfin invalide",
+    "This version has no Radarr": "Cette version n'a pas de Radarr",
+    "This version has no Sonarr": "Cette version n'a pas de Sonarr",
+    "Seerr has no Radarr": "Seerr ne connaît aucun Radarr",
+    "Seerr has no Sonarr": "Seerr ne connaît aucun Sonarr",
     "In the same spirit": "Dans le même esprit",
     "Next in {name}": "La suite : {name}",
     "Computer": "Ordinateur",
@@ -203,6 +229,7 @@ FR: dict[str, str] = {
     "unknown": "inconnu",
     "Unknown item": "Élément inconnu",
     "Unknown kind of problem": "Type de problème inconnu",
+    "Unknown subtitle": "Sous-titre inconnu",
     "Unknown title": "Titre inconnu",
     "Unknown version": "Version inconnue",
     "Updated shows": "Séries mises à jour",

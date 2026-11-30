@@ -4,27 +4,15 @@
 import { useEffect, useState } from 'react'
 import { Api, friendly, image, myList, session } from '../api'
 import type { Card, Home } from '../types'
-import { AgeTag, Button, CardRow, ErrorBox, LangTag, MyListButton, RowSkeleton, StorageWidget, TitleLogo } from '../components/ui'
+import { AgeTag, Button, CardRow, ErrorBox, LangTag, MyListButton, RowSkeleton, StorageWidget, TitleLogo, resumePct } from '../components/ui'
 import { openCard, playCard } from '../play'
 import { usePhone } from '../hooks'
 import { stopReported } from './Player'
 import { t } from '../i18n'
 
-export { openCard }
-
-export function heroMeta(c: Card) {
-  const parts = [c.year?.toString()]
-  const status: Record<string, string> = {
-    available: c.mediaType === 'tv' ? t('Show') : t('Movie'), missing: t('Not on the server yet'), requested: t('Requested'),
-    downloading: t('Downloading'), upcoming: t('Coming soon'), cinema: t('In cinemas'),
-  }
-  parts.push(status[c.status])
-  return parts.filter(Boolean).join('  ·  ')
-}
-
 /** The featured title: something on the server with art and a logo, picked once per visit (the billboard
- *  it does not change every time you come back to the home page). On the TV the billboard follows the focused card. */
-export function pickHero(home: Home): Card | null {
+ *  does not change every time you come back to the home page). On the TV the billboard follows the focused card. */
+function pickHero(home: Home): Card | null {
   const rows = Object.fromEntries(home.rows.map(r => [r.id, r.items]))
   const pool = [...(rows['ready'] ?? []).slice(0, 3), ...(rows['for-you-server'] ?? []).slice(0, 6),
     ...(rows['latest-movies'] ?? []).slice(0, 3), ...(rows['latest-series'] ?? []).slice(0, 2)]
@@ -41,7 +29,7 @@ export function pickHero(home: Home): Card | null {
 }
 
 function HeroButtons({ hero, phone }: { hero: Card; phone?: boolean }) {
-  const resume = !hero.played && (hero.playedPct ?? 0) > 0.01
+  const resume = resumePct(hero) > 0
   return (
     <>
       {hero.status === 'available'
@@ -109,7 +97,7 @@ export function HomePage() {
   useEffect(() => { if (home) lastHome = { owner: session.current?.userId, home, hero } }, [home, hero])
   const phone = usePhone()
 
-  useEffect(() => {   // "Marquer comme vu" / "Retirer": reload the rows
+  useEffect(() => {   // "Mark as watched" / "Remove": reload the rows
     const f = () => setAttempt(a => a + 1)
     window.addEventListener('couchside-home-changed', f)
     return () => window.removeEventListener('couchside-home-changed', f)
@@ -117,10 +105,12 @@ export function HomePage() {
   useEffect(() => {
     setError(null)
     let full = false
-    const show = (h: Home) => { myList.set(h.myList ?? []); setHome(h); setHero(cur => cur ?? pickHero(h)) }
-    // The rows that come straight from the server first (Reprendre, Ma liste…), the recommendations when they are ready.
+    let alive = true      // a newer load ("Mark as watched"…) or another page: this answer is stale
+    const show = (h: Home) => { if (!alive) return; myList.set(h.myList ?? []); setHome(h); setHero(cur => cur ?? pickHero(h)) }
+    // The rows that come straight from the server first (Continue watching, My list…), the recommendations when they are ready.
     if (!home) Api.home(true).then(h => { if (!full) show(h) }).catch(() => { /* the full page will tell */ })
-    stopReported().then(() => Api.home()).then(h => { full = true; show(h) }).catch(e => setError(friendly(e)))
+    stopReported().then(() => Api.home()).then(h => { full = true; show(h) }).catch(e => alive && setError(friendly(e)))
+    return () => { alive = false }
   }, [attempt])
 
   if (error && !home) return <ErrorBox message={error} onRetry={() => setAttempt(a => a + 1)} />

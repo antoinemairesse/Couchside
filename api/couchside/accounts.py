@@ -1,14 +1,13 @@
-"""Admin → Comptes: Jellyfin accounts for family and friends, set up the way Couchside needs them.
+"""Administration → Accounts: Jellyfin accounts for family and friends, set up the way Couchside needs them.
 
-A new account is a Jellyfin user (hidden from Jellyfin's login screen; VF libraries, VO ones or both), allowed to
-download subtitles (player → « Plus de sous-titres »), imported into Seerr (requests) and given its Couchside language.
+A new account is a Jellyfin user (hidden from Jellyfin's login screen; one version's libraries or all of them), allowed
+to download subtitles (player → "More subtitles"), imported into Seerr (requests) and given its Couchside language.
 Everything is done with the admin's own Jellyfin token: the API keeps no admin credentials of its own.
 """
 from __future__ import annotations
 
 import logging
 import re
-from typing import Literal
 
 from fastapi import HTTPException
 
@@ -17,7 +16,7 @@ from . import store
 from .cache import cache
 from .clients import Clients, Upstream
 from .config import Settings
-from .users import AUTO_APPROVE, AVATARS, User, seerr_users
+from .users import ADMIN, AUTO_APPROVE, User, avatar_of, seerr_users
 
 log = logging.getLogger("couchside.accounts")
 
@@ -46,11 +45,6 @@ def _folders(libs: dict[str, tuple[str, str]], access: Access) -> list[str]:
     return [lid for lid, (_, lang) in libs.items() if access == "all" or lang == access]
 
 
-def _avatar(uid: str) -> str:
-    prefs = store.get_prefs(uid, "")
-    return prefs.avatar or str(int(uid[:8], 16) % AVATARS + 1)
-
-
 async def list_accounts(clients: Clients, settings: Settings, admin: User) -> list[dict]:
     people = await clients.jf_get(admin.token, "/Users")
     libs = await _libraries(clients, settings, admin)
@@ -70,9 +64,9 @@ async def list_accounts(clients: Clients, settings: Settings, admin: User) -> li
             "hasPassword": bool(u.get("HasPassword")), "langs": langs,
             "subtitles": is_admin or bool(pol.get("EnableSubtitleManagement")),
             "lastActivity": u.get("LastActivityDate") or u.get("LastLoginDate"),
-            "seerr": su is not None, "autoApprove": bool(su and su.get("permissions", 0) & (AUTO_APPROVE | 2)),
+            "seerr": su is not None, "autoApprove": bool(su and su.get("permissions", 0) & (AUTO_APPROVE | ADMIN)),
             "lang": store.get_prefs(uid, settings.default_version).lang,
-            "avatar": _avatar(uid),
+            "avatar": avatar_of(uid),
         })
     # Admins first, then by name.
     out.sort(key=lambda a: (not a["isAdmin"], a["disabled"], a["name"].lower()))
@@ -142,7 +136,7 @@ async def create(clients: Clients, settings: Settings, admin: User, name: str, p
             "EnableAllFolders": False, "EnabledFolders": _folders(libs, access),
             "EnableRemoteAccess": True, "EnableMediaPlayback": True,
             "EnableAudioPlaybackTranscoding": True, "EnableVideoPlaybackTranscoding": True, "EnablePlaybackRemuxing": True,
-            "EnableSubtitleManagement": True,          # « Plus de sous-titres » in the player
+            "EnableSubtitleManagement": True,          # "More subtitles" in the player
             "EnableContentDeletion": False, "EnableContentDeletionFromFolders": [],
             "EnableCollectionManagement": False, "EnableLiveTvManagement": False, "EnablePublicSharing": False,
             "EnableRemoteControlOfOtherUsers": False, "EnableAllDevices": True, "EnableContentDownloading": True,
@@ -173,7 +167,7 @@ async def update(clients: Clients, settings: Settings, admin: User, uid: str, *,
         policy = dict(u.get("Policy") or {})
         if access is not None:
             libs = await _libraries(clients, settings, admin)
-            keep = [f for f in policy.get("EnabledFolders", []) if _norm(f) not in libs]   # e.g. Sport: untouched
+            keep = [f for f in policy.get("EnabledFolders", []) if _norm(f) not in libs]   # libraries Couchside does not use: untouched
             policy["EnableAllFolders"] = False
             policy["EnabledFolders"] = keep + _folders(libs, access)
             if access != "all":                        # only one version left: the profile starts in it

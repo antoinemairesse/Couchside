@@ -3,15 +3,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Api, formatEta, friendly, image, myList, session, versionLabel } from '../api'
 import type { Card, Details, Episode, LetterboxdFilm, Quality, SeasonInfo } from '../types'
-import { AgeTag, Button, Chip, ErrorBox, GridSkeleton, ImdbRating, LangTag, MyListButton, PosterCard, Progress, RateButton, TitleLogo } from '../components/ui'
+import { AgeTag, Button, Chip, ErrorBox, GridSkeleton, ImdbRating, LangTag, MyListButton, PosterCard, Progress, RateButton, TitleLogo, resumePct } from '../components/ui'
 import { Icon } from '../components/icons'
-import { go } from '../router'
+import { go, replace } from '../router'
 import { enterImmersive, openCard, playPath } from '../play'
 import { ratingLabel, runtimeLabel, seasonLabel } from '../labels'
 import { startParty } from './Party'
 import { locale, t, tn } from '../i18n'
 
-export { playPath }
 const play = (path: string) => { enterImmersive(); go(path) }
 
 const longDate = (iso?: string | null) =>
@@ -28,7 +27,7 @@ export function DetailPage({ itemKey, season }: { itemKey: string; season: strin
 
   useEffect(() => {
     Api.details(itemKey).then(x => {
-      if (x.redirect) location.replace('#/title/' + x.redirect)   // not a new history entry: Back must not land here again
+      if (x.redirect) replace('/title/' + x.redirect)   // not a new history entry: Back must not land here again
       else {
         if (x.inMyList) myList.keys.add(x.key); else myList.keys.delete(x.key)
         setD(x); setError(null)
@@ -297,7 +296,7 @@ function Episodes({ d, season, nextUpId }: { d: Details; season: number; nextUpI
   return (
     <div className="ep-list">
       {eps.map(ep => {
-        const pct = !ep.played && ep.playedPct > 0.01 ? ep.playedPct : 0
+        const pct = resumePct(ep)
         const minutes = ep.runtimeTicks ? Math.round(ep.runtimeTicks / 600_000_000) : null
         const num = ep.episodeEnd && ep.episodeEnd !== ep.episode ? `${ep.episode}-${ep.episodeEnd}` : String(ep.episode ?? '')
         return (
@@ -397,7 +396,7 @@ function RequestDialog({ d, preselected, onDone, onCancel }: { d: Details; prese
 }
 
 /** Letterboxd stars as text: 4.5 → "★★★★½". */
-export function lbStars(r: number): string {
+function lbStars(r: number): string {
   return '★'.repeat(Math.floor(r)) + (r % 1 ? '½' : '')
 }
 

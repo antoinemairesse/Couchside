@@ -1,13 +1,13 @@
-"""Extras: "Retirer de Reprendre" / "Marquer comme vu", trailers, "Signaler un problème" and the
+"""Extras: "Remove from Continue watching" / "Mark as watched", trailers, "Report a problem" and the
 admin page (problems, everyone's requests, what takes the most room on the disk)."""
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import ipaddress
 import logging
 import re
 import time
-from typing import Any
 
 from fastapi import HTTPException
 
@@ -15,19 +15,19 @@ from .i18n import t
 from . import library, requests, store, tmdb
 from .clients import Clients, Upstream
 from .config import Settings
-from .users import User
+from .users import User, avatar_of
 
 log = logging.getLogger("couchside.extras")
 
 
-# ---------- "Reprendre": remove a title / mark as watched ----------
+# ---------- "Continue watching": remove a title / mark as watched ----------
 
 def hide_continue(user: User, key: str) -> None:
     store.execute("INSERT OR REPLACE INTO hidden_continue(user_id, key, hidden_at) VALUES(?,?,?)", (user.id, key, time.time()))
 
 
 def hide_season(user: User, key: str, season: int) -> None:
-    """"Retirer de « La suite de tes séries »": this series leaves the row (and the "Nouvelle saison" news) until a
+    """"Remove from “Your shows continue”": this series leaves the row (and the "new season" news) until a
     later season than this one comes out."""
     store.execute("INSERT OR REPLACE INTO hidden_seasons(user_id, key, season, hidden_at) VALUES(?,?,?,?)",
                   (user.id, key, season, time.time()))
@@ -57,7 +57,7 @@ def _ts(iso: str | None) -> float:
 
 
 async def filter_continue(clients: Clients, user: User, items: list[dict], idx: library.Index) -> list[dict]:
-    """Drop what the person removed from "Reprendre", until they play it again (then it comes back by itself)."""
+    """Drop what the person removed from "Continue watching", until they play it again (then it comes back by itself)."""
     hidden = hidden_continue(user)
     if not hidden:
         return items
@@ -113,7 +113,7 @@ def pick_trailer(details: dict, dub: str | None) -> dict | None:
     return {"key": best["key"], "name": best.get("name"), "site": "YouTube"}
 
 
-# ---------- "Signaler un problème" ----------
+# ---------- "Report a problem" ----------
 
 ISSUE_KINDS = {"video": (1, "Picture"), "audio": (2, "Sound"), "subtitles": (3, "Subtitles"), "other": (4, "Other")}
 
@@ -131,7 +131,7 @@ async def report_issue(clients: Clients, user: User, body: dict) -> dict:
         "INSERT INTO issues(user_id, user_name, key, title, item_id, season, episode, position_ms, kind, message, created) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         (user.id, user.name, key, title, body.get("itemId"), season, episode, position, kind, message, time.time()))
-    # Also in Seerr when it knows the title (it only syncs the VF libraries), so its notifications fire too.
+    # Also in Seerr when it knows the title (it only syncs its default servers' libraries), so its notifications fire too.
     media_type, _, tmdb_id = key.partition(":")
     if media_type in ("movie", "tv") and tmdb_id.isdigit():
         try:
@@ -204,7 +204,7 @@ async def all_requests(clients: Clients, user: User) -> list[dict]:
             size = sum(x.get("size") or 0 for x in dl)
             left = sum(x.get("sizeLeft") or 0 for x in dl)
             progress = round(1 - left / size, 3) if size else None
-        try:   # same status as "Mes demandes" (Seerr alone does not know the VO libraries)
+        try:   # same status as "My requests" (Seerr alone does not know the other versions' libraries)
             st = await requests.request_status(clients, user, idx, req)
             status_text = requests.download_text(st["download"]) if st.get("download") else \
                 t(requests.STATUS_TEXT.get(st["status"], st["status"]))
@@ -232,12 +232,12 @@ async def all_requests(clients: Clients, user: User) -> list[dict]:
 
 
 async def storage_report(clients: Clients, settings: Settings) -> dict:
-    """What takes the room: every film and series in Radarr/Sonarr (VF and VO), biggest first."""
+    """What takes the room: every film and series in Radarr/Sonarr (every version), biggest first."""
     from .features import storage
 
     async def arr_items(kind: str, lang: str) -> list[dict]:
         try:
-            rows = await clients.arr(kind, lang, "/movie" if kind == "radarr" else "/shows")
+            rows = await clients.arr(kind, lang, "/movie" if kind == "radarr" else "/series")
         except Upstream:
             return []
         out = []
@@ -271,15 +271,19 @@ REASONS = {
 }
 
 
-def _avatar_of(user_id: str) -> str:
-    rows = store.query("SELECT avatar FROM prefs WHERE user_id=?", (user_id,))
-    if rows and rows[0][0]:
-        return rows[0][0]
-    from .users import AVATARS
-    return str(int(user_id[:8], 16) % AVATARS + 1)
-
-
 STALE_PAUSE_S = 30 * 60
+
+
+def _on_lan(ip: str) -> bool:
+    """A private address (home network, VPN, Docker) rather than the internet. A prefix test also counted 172.217.x
+    (Google) as home, and missed IPv6 / loopback addresses."""
+    try:
+        addr = ipaddress.ip_address(ip.split("%")[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return addr.is_private
 
 
 async def live(clients: Clients, user: User) -> dict:
@@ -289,13 +293,13 @@ async def live(clients: Clients, user: User) -> dict:
     playing, recent = [], []
     for s in sessions or []:
         uid = (s.get("UserId") or "").replace("-", "")
-        if not uid or s.get("Client") == "Couchside dev":
+        if not uid:
             continue
         last = _ts(s.get("LastActivityDate"))
         ip = s.get("RemoteEndPoint") or ""
-        where = "home" if ip.startswith(("192.168.", "10.", "172.")) else "internet"
+        where = "home" if _on_lan(ip) else "internet"
         base = {
-            "user": s.get("UserName"), "userId": uid, "avatar": _avatar_of(uid), "device": s.get("DeviceName"),
+            "user": s.get("UserName"), "userId": uid, "avatar": avatar_of(uid), "device": s.get("DeviceName"),
             "client": f"{s.get('Client')} {s.get('ApplicationVersion') or ''}".strip(), "where": where,
             "lastActivity": last,
         }

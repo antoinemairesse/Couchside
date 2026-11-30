@@ -25,7 +25,7 @@ export function Logo({ height = 28, className }: { height?: number | string; cla
   )
 }
 
-export const COLORS = ['#0071eb', '#f97316', '#f5c518', '#46d369', '#9b59b6', '#ff7f50', '#00b5ad']
+const COLORS = ['#0071eb', '#f97316', '#f5c518', '#46d369', '#9b59b6', '#ff7f50', '#00b5ad']
 
 export function Avatar({ name, color, size, img, className }: { name: string; color: number; size: string; img?: string | null; className?: string }) {
   const [broken, setBroken] = useState(false)
@@ -38,7 +38,7 @@ export function Avatar({ name, color, size, img, className }: { name: string; co
 }
 
 /** The badge on a card: its state on the server. */
-export function badgeOf(card: Card): [string, string] | null {
+function badgeOf(card: Card): [string, string] | null {
   if (card.badge) return [card.badge.toUpperCase(), 'var(--amber)']
   if (card.status === 'missing' && card.reason === 'next_aired') return [t('NEW SEASON'), 'var(--red)']
   switch (card.status) {
@@ -51,6 +51,9 @@ export function badgeOf(card: Card): [string, string] | null {
   if (card.reason === 'next_available') return [t('NEW SEASON'), 'var(--red)']
   return null
 }
+
+/** How far a title / episode was watched when it is started but not finished, else 0. */
+export const resumePct = (x: { played?: boolean; playedPct?: number }) => (!x.played && (x.playedPct ?? 0) > 0.01 ? x.playedPct! : 0)
 
 export function Progress({ value, color, className }: { value: number; color?: string; className?: string }) {
   return <div className={`progress ${className ?? ''}`}><div style={{ width: `${Math.round(Math.min(1, Math.max(0, value)) * 100)}%`, background: color }} /></div>
@@ -94,20 +97,20 @@ export function AgeTag({ rating }: { rating?: string | null }) {
 }
 
 /** Green from 7.5, orange from 6, red below (TV: same). */
-export const ratingColor = (r: number) => (r >= 7.5 ? '#46d369' : r >= 6 ? '#ff9f1a' : '#ff4d4d')
+const ratingColor = (r: number) => (r >= 7.5 ? '#46d369' : r >= 6 ? '#ff9f1a' : '#ff4d4d')
 
 /** The title's rating in a card corner, "8,3/10": IMDb's when known, else TMDB's (same as the TV's CardRating). */
-export function CardRating({ card, className }: { card: Card; className?: string }) {
+function CardRating({ card, className }: { card: Card; className?: string }) {
   const r = card.imdbRating ?? (card.rating && card.rating > 0 ? card.rating : null)
   if (r == null) return null
   return <span className={`card-rating ${className ?? ''}`}><span style={{ color: ratingColor(r) }}>{decimal(r)}</span><small>/10</small></span>
 }
 
 /** Landscape card: image, title at the bottom, badge, red progress bar (TV LandscapeCard). */
-export function LandscapeCard({ card, onOpen, onFocus, rowId }: { card: Card; onOpen: (c: Card) => void; onFocus?: (c: Card) => void; rowId?: string }) {
+function LandscapeCard({ card, onOpen, onFocus, rowId }: { card: Card; onOpen: (c: Card) => void; onFocus?: (c: Card) => void; rowId?: string }) {
   const badge = badgeOf(card)
   const dl = card.request?.download
-  const progress = dl?.progress ?? (!card.played && (card.playedPct ?? 0) > 0.01 ? card.playedPct : undefined)
+  const progress = dl?.progress ?? resumePct(card)
   // With a logo, the clean backdrop (Jellyfin "Thumb" art often has the title painted in, which doubled it).
   const img = image(card.logo ? card.backdrop ?? card.thumb ?? card.poster : card.thumb ?? card.backdrop ?? card.poster)
   return (
@@ -124,15 +127,15 @@ export function LandscapeCard({ card, onOpen, onFocus, rowId }: { card: Card; on
         {card.saga && <span className="badge saga" title={t('Part of a film series')}>{card.saga.n}/{card.saga.t}</span>}
       </span>
       <CardRating card={card} />
-      {progress !== undefined && progress > 0 && <Progress className="lcard-progress" value={progress} color={dl ? 'var(--blue)' : undefined} />}
+      {progress > 0 && <Progress className="lcard-progress" value={progress} color={dl ? 'var(--blue)' : undefined} />}
     </button>
   )
 }
 
-// ---------- "Reprendre": mark as watched / remove from the row ----------
-export const homeChanged = () => window.dispatchEvent(new Event('couchside-home-changed'))
+// ---------- "Continue watching": mark as watched / remove from the row ----------
+const homeChanged = () => window.dispatchEvent(new Event('couchside-home-changed'))
 
-export async function continueAction(card: Card, action: 'played' | 'hide' | 'hide-season') {
+async function continueAction(card: Card, action: 'played' | 'hide' | 'hide-season') {
   try {
     if (action === 'played' && card.jellyfinId) await Api.setPlayed(card.jellyfinId, true)
     else if (action === 'hide-season') await Api.hideSeason(card.key, card.season ?? 0)
@@ -142,12 +145,12 @@ export async function continueAction(card: Card, action: 'played' | 'hide' | 'hi
 }
 
 /** "Your shows continue": the card leaves the row until a later season comes out. */
-export const hideSeasonLabel = () => t('Remove from “Your shows continue”')
+const hideSeasonLabel = () => t('Remove from “Your shows continue”')
+
+type ActionItem = { label: string; icon: IconName; run: () => void }
 
 /** Phones: a sheet of actions sliding up from the bottom (the "⋮" menu). */
-export function ActionSheet({ title, items, onClose }: {
-  title?: string | null; items: { label: string; icon: IconName; run: () => void }[]; onClose: () => void
-}) {
+function ActionSheet({ title, items, onClose }: { title?: string | null; items: ActionItem[]; onClose: () => void }) {
   return createPortal(
     <div className="asheet" onClick={onClose}>
       <div className="asheet-inner" onClick={e => e.stopPropagation()}>
@@ -219,7 +222,7 @@ export function CardPreviewLayer({ onPlay, onOpen }: { onPlay: (c: Card) => void
   const h = w * 9 / 16 + 170                       // art + buttons and facts
   const top = Math.max(8, Math.min(rect.top + rect.height / 2 - (w * 9 / 16) / 2 - 20, window.innerHeight - h - 8))
   const img = image(card.backdrop ?? card.thumb ?? card.poster)
-  const pct = !card.played && (card.playedPct ?? 0) > 0.01 ? card.playedPct! : 0
+  const pct = resumePct(card)
   const meta = [card.year, card.mediaType === 'tv' ? t('Show') : t('Movie')].filter(Boolean)
   return createPortal(
     <div className="cprev" style={{ left, top, width: w }} onMouseEnter={() => preview.keep()} onMouseLeave={() => preview.leave()}>
@@ -261,9 +264,14 @@ export function CardPreviewLayer({ onPlay, onOpen }: { onPlay: (c: Card) => void
   )
 }
 
-function MyListRound({ itemKey }: { itemKey: string }) {
+/** Redraws the caller when "My list" changes, whichever button or page changed it. */
+export function useMyListChanges() {
   const [, bump] = useState(0)
   useEffect(() => { const f = () => bump(x => x + 1); myList.listeners.add(f); return () => { myList.listeners.delete(f) } }, [])
+}
+
+function MyListRound({ itemKey }: { itemKey: string }) {
+  useMyListChanges()
   const on = myList.keys.has(itemKey)
   return (
     <button className={`cprev-round ${on ? 'on' : ''}`} title={on ? t('Remove from My list') : t('Add to My list')}
@@ -271,7 +279,7 @@ function MyListRound({ itemKey }: { itemKey: string }) {
   )
 }
 
-/** Poster card for the Films / Séries grids (TV PosterCard), title underneath. */
+/** Poster card for the Movies / Shows grids (TV PosterCard), title underneath. */
 export function PosterCard({ card, onOpen, inRow, rowId, hoverPreview }: {
   card: Card; onOpen: (c: Card) => void; inRow?: boolean; rowId?: string
   hoverPreview?: boolean     // the same preview card as the home rows on mouse hover (My list: ✓ takes it off the list)
@@ -279,6 +287,15 @@ export function PosterCard({ card, onOpen, inRow, rowId, hoverPreview }: {
   const badge = badgeOf(card)
   const dl = card.request?.download
   const [menu, setMenu] = useState(false)
+  // Phones: the "⋮" menu of the "Continue watching" and "Your shows continue" rows (computers use the preview card).
+  const menuItems: ActionItem[] | null = rowId === 'continue' ? [
+    { label: t('More info'), icon: 'info', run: () => onOpen(card) },
+    { label: t('Mark as watched'), icon: 'doneAll', run: () => continueAction(card, 'played') },
+    { label: t('Remove from “Continue watching”'), icon: 'close', run: () => continueAction(card, 'hide') },
+  ] : rowId === 'new-seasons' ? [
+    { label: t('More info'), icon: 'info', run: () => onOpen(card) },
+    { label: hideSeasonLabel(), icon: 'close', run: () => continueAction(card, 'hide-season') },
+  ] : null
   return (
     <div className={`pcell ${inRow ? 'in-row' : ''}`}>
       <button className="pcard" onClick={() => onOpen(card)} title={hoverPreview ? undefined : card.title ?? ''}
@@ -291,23 +308,12 @@ export function PosterCard({ card, onOpen, inRow, rowId, hoverPreview }: {
         </span>
         <CardRating card={card} className={badge ? 'bottom small' : 'small'} />
         {dl ? <Progress className="pcard-progress" value={dl.progress} color="var(--blue)" />
-          : !card.played && (card.playedPct ?? 0) > 0.01 && <Progress className="pcard-progress" value={card.playedPct!} />}
+          : resumePct(card) > 0 && <Progress className="pcard-progress" value={resumePct(card)} />}
       </button>
       {!inRow && <div className="pcell-label">{card.title}</div>}
-      {rowId === 'continue' && <>
+      {menuItems && <>
         <button className="pcell-more" aria-label={t('More options')} onClick={() => setMenu(true)}><Icon name="more" size={20} /></button>
-        {menu && <ActionSheet title={card.title} onClose={() => setMenu(false)} items={[
-          { label: t('More info'), icon: 'info', run: () => onOpen(card) },
-          { label: t('Mark as watched'), icon: 'doneAll', run: () => continueAction(card, 'played') },
-          { label: t('Remove from “Continue watching”'), icon: 'close', run: () => continueAction(card, 'hide') },
-        ]} />}
-      </>}
-      {rowId === 'new-seasons' && <>
-        <button className="pcell-more" aria-label={t('More options')} onClick={() => setMenu(true)}><Icon name="more" size={20} /></button>
-        {menu && <ActionSheet title={card.title} onClose={() => setMenu(false)} items={[
-          { label: t('More info'), icon: 'info', run: () => onOpen(card) },
-          { label: hideSeasonLabel(), icon: 'close', run: () => continueAction(card, 'hide-season') },
-        ]} />}
+        {menu && <ActionSheet title={card.title} onClose={() => setMenu(false)} items={menuItems} />}
       </>}
     </div>
   )
@@ -318,7 +324,7 @@ export function CardRow({ title, cards, onOpen, onFocus, children, posters, rowI
   title: string; cards?: Card[]; onOpen?: (c: Card) => void; onFocus?: (c: Card) => void; children?: ReactNode
   link?: string       // the row's title opens this page ("My list" → #/my-list)
   posters?: boolean   // phones: rows of posters
-  rowId?: string      // "continue": cards get "Marquer comme vu" / "Retirer"; "new-seasons": "Retirer"
+  rowId?: string      // "continue": cards get "Mark as watched" / "Remove"; "new-seasons": "Remove"
 }) {
   const track = useRef<HTMLDivElement>(null)
   const [edge, setEdge] = useState({ start: true, end: false })
@@ -402,8 +408,7 @@ export function Button({ kind = 'primary', icon, children, onClick, disabled, cl
 
 /** "+ My list" / "✓ My list". */
 export function MyListButton({ itemKey, className, compact }: { itemKey: string; className?: string; compact?: boolean }) {
-  const [, bump] = useState(0)
-  useEffect(() => { const f = () => bump(x => x + 1); myList.listeners.add(f); return () => { myList.listeners.delete(f) } }, [])
+  useMyListChanges()
   const on = myList.keys.has(itemKey)
   return (
     <Button kind="secondary" icon={on ? 'check' : 'add'} className={`mylist-btn ${on ? 'on' : ''} ${compact ? 'compact' : ''} ${className ?? ''}`}
@@ -413,8 +418,8 @@ export function MyListButton({ itemKey, className, compact }: { itemKey: string;
 
 /** 👎 / 👍 / 👍👍 on a title page, plus "Seen elsewhere" (seen outside the server): the recommendations learn from it
  *  (api/couchside/reco.py). */
-export type MyRating = -1 | 1 | 2 | 'seen' | null
-export const ratingChoices = (): { value: MyRating; label: string; icon: IconName }[] => [
+type MyRating = -1 | 1 | 2 | 'seen' | null
+const ratingChoices = (): { value: MyRating; label: string; icon: IconName }[] => [
   { value: -1, label: t('Not for me'), icon: 'thumbDown' },
   { value: 1, label: t('I like it'), icon: 'thumbUp' },
   { value: 2, label: t('I love it'), icon: 'favorite' },
@@ -443,7 +448,7 @@ export function RateButton({ itemKey, rating, seen, onChange }: {
 export function FilterMenu<T>({ title, label, active, value, options, columns = 1, onChange, trigger }: {
   title: string; label: string; active?: boolean; value: T; options: { value: T; label: string; icon?: IconName }[]
   columns?: number; onChange: (v: T) => void
-  trigger?: (toggle: () => void, open: boolean) => ReactNode     // another button than the filter one (e.g. "Noter")
+  trigger?: (toggle: () => void, open: boolean) => ReactNode     // another button than the filter one (e.g. "Rate")
 }) {
   const [open, setOpen] = useState(false)
   const phone = usePhone()
@@ -478,6 +483,14 @@ export function FilterMenu<T>({ title, label, active, value, options, columns = 
     </div>
   )
 }
+
+/** The Genres filter's choices (Movies, Shows, My list): every genre, then each one alone. */
+export const genreOptions = (genres: string[]): { value: string | null; label: string }[] =>
+  [{ value: null, label: t('All genres') }, ...genres.map(g => ({ value: g, label: g }))]
+
+/** A request's state as a colour (My requests, Administration): ready, downloading, stuck, or waiting. */
+export const requestColor = (status?: string | null) => status === 'available' ? 'var(--green)' : status === 'downloading' ? 'var(--blue)'
+  : ['not_found', 'failed', 'declined'].includes(status ?? '') ? 'var(--amber)' : 'var(--dim)'
 
 export function Chip({ on, children, onClick }: { on?: boolean; children: ReactNode; onClick?: () => void }) {
   return <button type="button" className={`chip ${on ? 'on' : ''}`} onClick={onClick}>{children}</button>

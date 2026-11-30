@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from . import catalog, history, imdb, library, movielens, store, tmdb, trakt
-from .cache import cache
+from .cache import cache, prefetch
 from .clients import Clients, Upstream
 from .config import Settings
 from .library import Index
@@ -34,7 +34,7 @@ from .users import User
 
 SEEDS = 14              # strongest titles used to look for recommendations
 HALF_LIFE_DAYS = 240
-PER_SEED_CAP = 4        # places one source title may fill in "Recommandé pour toi"
+PER_SEED_CAP = 4        # places one source title may fill in "Recommended for you"
 ML_PER_SEED = 30        # MovieLens neighbours taken per film
 ML_WEIGHT = 1.0         # a MovieLens nearest neighbour counts like TMDB's first suggestion
 TRAKT_WEIGHT = 0.9      # Trakt's "related" (series and films), when a client id is configured
@@ -43,7 +43,7 @@ EXTRA_DETAILS = 150     # MovieLens / Trakt titles TMDB did not list, looked up 
 # Coarse genre buckets shared by TMDB ids (films and series differ) and Jellyfin genre names (EN or FR).
 TMDB_GENRE = {
     28: "action", 12: "action", 10759: "action", 16: "animation", 35: "comedy", 80: "crime",
-    99: "documentary", 18: "drama", 10751: "family", 10762: "family", 14: "fantasy", 878: "fantasy",
+    99: "documentary", 18: "drama", 10751: "family", 14: "fantasy", 878: "fantasy",
     10765: "fantasy", 36: "history", 27: "horror", 10402: "music", 9648: "mystery", 10749: "romance",
     53: "thriller", 10752: "war", 10768: "war", 37: "western", 10763: "news", 10764: "reality",
     10767: "talk", 10766: "soap", 10770: "tvmovie", 10762: "kids",
@@ -89,7 +89,7 @@ class Taste:
     watched: set[str]               # "movie:603", "tv:1396": never recommend these again
     genres: dict[str, float]        # genre bucket -> affinity 0..1
     langs: dict[str, float] = None  # original language -> weight, from what this person watched
-    disliked: set = None            # "Pas pour moi": never suggested, and what they lead to is pushed down
+    disliked: set = None            # "Not for me": never suggested, and what they lead to is pushed down
 
 
 @dataclass
@@ -166,8 +166,8 @@ async def taste(clients: Clients, user: User, idx: Index, series_hist: dict[int,
         engagement = min(1.6, 0.35 + sum(h.seasons.values()) / 12)
         add("tv", tmdb_id, title, engagement * _recency(h.last_played))
 
-    # What they said on the title pages: J'aime / J'adore count like a recent watch, "Déjà vu" (seen elsewhere) a little;
-    # all of them are never suggested again, nor is "Pas pour moi".
+    # What they said on the title pages: I like it / I love it count like a recent watch, "Seen elsewhere" (seen elsewhere) a little;
+    # all of them are never suggested again, nor is "Not for me".
     disliked: set[str] = set()
     for key, (rating, seen_elsewhere) in store.feedback(user.id).items():
         media_type, _, ref = key.partition(":")
@@ -183,7 +183,7 @@ async def taste(clients: Clients, user: User, idx: Index, series_hist: dict[int,
             add(media_type, int(ref), "", weight)
 
     # Letterboxd (its users only, letterboxd.py): films seen there are never suggested, the ones rated 4 stars or more
-    # count like a watch here (from the day they were watched), 1.5 or less like "Pas pour moi". What they said
+    # count like a watch here (from the day they were watched), 1.5 or less like "Not for me". What they said
     # here wins.
     from . import letterboxd
     said = store.feedback(user.id)
@@ -201,12 +201,11 @@ async def taste(clients: Clients, user: User, idx: Index, series_hist: dict[int,
             add("movie", tmdb_id, "", (1.5 if f.rating >= 4.5 else 0.9) * _recency(f.date))   # title from TMDB (French)
 
     # The strongest titles, with films and series both represented (series weigh more — many episodes — and would
-    # otherwise leave "Recommandé pour toi" without a single film).
+    # otherwise leave "Recommended for you" without a single film).
     ordered = sorted(seeds.values(), key=lambda s: s.weight, reverse=True)
     both = [s for s in ordered if s.media_type == "movie"][:5] + [s for s in ordered if s.media_type == "tv"][:5]
     strongest = sorted(both + [s for s in ordered if s not in both][: SEEDS - len(both)], key=lambda s: s.weight, reverse=True)
-    from .features import _prefetch   # local import: features imports this module
-    await _prefetch([tmdb.details(clients, s.media_type, s.tmdb_id) for s in strongest])
+    await prefetch([tmdb.details(clients, s.media_type, s.tmdb_id) for s in strongest])
     genres: dict[str, float] = defaultdict(float)
     langs: dict[str, float] = defaultdict(float)
     for s in strongest:
@@ -320,8 +319,7 @@ def _affinity(t: Taste, buckets: set[str]) -> float:
 
 
 async def picks(clients: Clients, user: User, idx: Index, t: Taste) -> Picks:
-    from .features import _prefetch
-    await _prefetch([tmdb.recommendations(clients, s.media_type, s.tmdb_id) for s in t.seeds])
+    await prefetch([tmdb.recommendations(clients, s.media_type, s.tmdb_id) for s in t.seeds])
     # Second sources: MovieLens for films, Trakt for series and films. Their titles need TMDB details when TMDB did not
     # suggest them itself.
     ml = {s.tmdb_id: movielens.similar(s.tmdb_id, ML_PER_SEED) for s in t.seeds if s.media_type == "movie"}
@@ -344,7 +342,7 @@ async def picks(clients: Clients, user: User, idx: Index, t: Taste) -> Picks:
         for tid, sim in near + [(tid, sim * TRAKT_WEIGHT) for tid, sim in tr.get((s.media_type, s.tmdb_id), [])]:
             raw[f"{s.media_type}:{tid}"] += s.weight * sim
     wanted = set(sorted((k for k in raw if k not in tmdb_keys and k not in t.watched), key=raw.get, reverse=True)[:EXTRA_DETAILS])
-    await _prefetch([tmdb.details(clients, k.split(":")[0], int(k.split(":")[1])) for k in wanted], 12)
+    await prefetch([tmdb.details(clients, k.split(":")[0], int(k.split(":")[1])) for k in wanted], 12)
     score: dict[str, float] = defaultdict(float)
     source: dict[str, tuple[float, int]] = {}        # key -> (best contribution, seed index)
     result: dict[str, dict] = {}
@@ -392,14 +390,14 @@ async def picks(clients: Clients, user: User, idx: Index, t: Taste) -> Picks:
     # TV series' IMDb ids come with their TMDB details: fetch them for the likely winners so IMDb can weigh in.
     likely = sorted(result, key=lambda k: score[k] * _quality(result[k]), reverse=True)[:80]
     missing = [k for k in likely if result[k]["mediaType"] == "tv" and not imdb_of(result[k])]
-    await _prefetch([tmdb.details(clients, "tv", result[k]["id"]) for k in missing])
+    await prefetch([tmdb.details(clients, "tv", result[k]["id"]) for k in missing])
     for k in missing:
         try:
             learn_imdb("tv", await tmdb.details(clients, "tv", result[k]["id"]))
         except Upstream:
             pass
 
-    # "Pas pour moi": what those titles lead to (TMDB and MovieLens) comes down a notch each time.
+    # "Not for me": what those titles lead to (TMDB and MovieLens) comes down a notch each time.
     pushed_down: dict[str, int] = defaultdict(int)
     for key in t.disliked or ():
         media_type, _, ref = key.partition(":")

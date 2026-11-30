@@ -3,7 +3,6 @@
 import fr from './locales/fr.json'
 
 export type Lang = 'en' | 'fr'
-export const LANGS: Lang[] = ['en', 'fr']
 const KEY = 'couchside.lang'
 const tables: Record<Lang, Record<string, string>> = { en: {}, fr }
 

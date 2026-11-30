@@ -111,6 +111,14 @@ cd web && npm install && npm run dev
   `api/couchside/i18n.py`. New languages are welcome.
 - `tools/brand.sh` regenerates the logo and icons; `tools/movielens.sh` builds the optional MovieLens data.
 
+### Tests
+
+The API has a fast, offline test suite in `api/tests` (pytest): Jellyfin, Seerr and the arrs are faked, Jellyfin's
+databases are temporary SQLite files. Run it with `tools/test.sh` (in Docker, `python:3.12-slim` by default; set
+`COUCHSIDE_TEST_IMAGE` to use another image, extra arguments go to pytest), or directly with
+`pip install -r api/requirements.txt -r api/requirements-dev.txt && python -m pytest api/tests`. It also checks that
+every `t('...')` text of the API and of the web app has its French translation. GitHub Actions runs it on every push.
+
 ## Credits
 
 - Avatars: "Fun Emoji" by Davis Uche and "Big Smile" by Ashley Seo (CC BY 4.0), via [DiceBear](https://www.dicebear.com).

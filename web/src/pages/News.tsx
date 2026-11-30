@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Api, friendly, image } from '../api'
 import type { News } from '../types'
 import { ErrorBox, Loading } from '../components/ui'
-import { go } from '../router'
+import { go, titlePath } from '../router'
 import { t, tn } from '../i18n'
 
 export function ago(at: string | number): string {
@@ -19,7 +19,7 @@ export function ago(at: string | number): string {
   return tn(Math.round(d / 365), '{n} year ago', '{n} years ago')
 }
 
-export const newsLink = (n: News) => n.key ? '/title/' + n.key + (n.season ? `?s=${n.season}` : '') : '/'
+const newsLink = (n: News) => (n.key ? titlePath(n.key, n.season) : '/')
 
 export function NewsPage({ onSeen }: { onSeen: () => void }) {
   const [items, setItems] = useState<News[] | null>(null)

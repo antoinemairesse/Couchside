@@ -1,7 +1,7 @@
-// Starting playback from anywhere (hero "Lecture", detail buttons, episodes).
+// Starting playback from anywhere (hero "Play", detail buttons, episodes).
 import { Api, friendly } from './api'
 import type { Card, PlaybackLangs } from './types'
-import { go } from './router'
+import { go, replace as replacePath, titlePath } from './router'
 
 export function playPath(itemId: string, langs: PlaybackLangs | null | undefined, startTicks: number, title?: string | null,
                          key?: string | null) {
@@ -33,17 +33,17 @@ export function leaveImmersive() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined)
 }
 
-export const openCard = (c: Card) => go('/title/' + c.key + (c.season ? `?s=${c.season}` : ''))
+export const openCard = (c: Card) => go(titlePath(c.key, c.season))
 
 /** Play what a card points to: the resume point / next episode, as the detail page's main button would. */
 export async function playCard(c: Card, replace = false) {     // replace: from the player (Back leaves it)
   enterImmersive()
-  const to = (path: string) => (replace ? location.replace('#' + path) : go(path))
+  const to = (path: string) => (replace ? replacePath(path) : go(path))
   try {
     const d = await Api.details(c.key)
     if (d.playback) to(playPath(d.playback.itemId, d.playback, d.positionTicks ?? 0, d.title, d.key))
     else if (d.nextUp) to(playPath(d.nextUp.jellyfinId, d.playbackLangs, d.nextUp.resume ? d.nextUp.positionTicks : 0, d.title, d.key))
-    else { leaveImmersive(); openCard(c) }
+    else { leaveImmersive(); to(titlePath(c.key, c.season)) }   // replace mode kept: Back must not restart the finished film
   } catch (e) { leaveImmersive(); alert(friendly(e)) }
 }
 

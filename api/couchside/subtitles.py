@@ -23,7 +23,7 @@ import time
 
 from fastapi import HTTPException
 
-from .i18n import t
+from .i18n import number, t
 from .cache import cache
 from .clients import Clients, Upstream
 from .config import Settings
@@ -52,6 +52,9 @@ PROVIDERS = {
 }
 # Where the API sees the media: mounted read-only at the same paths as in Jellyfin (or under COUCHSIDE_MEDIA_PATH).
 # Bazarr's own paths are worked out per title (same file names, different folders: see _bazarr_target).
+# Jellyfin reads a title's files again (a subtitle added or deleted next to the video), nothing else.
+_REFRESH_FILES = {"metadataRefreshMode": "Default", "imageRefreshMode": "None",
+                  "replaceAllMetadata": "false", "replaceAllImages": "false"}
 
 # OpenSubtitles said "no more today" (Jellyfin plugin): until when, to say so before anyone tries.
 _os_blocked_until = 0.0
@@ -92,7 +95,12 @@ def _fps(item: dict) -> float | None:
 
 
 def _fps_text(x: float) -> str:
-    return f"{x:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+    return number(x, 3)      # "23,976" in French, "23.976" in English
+
+
+def _language(stream: dict) -> str | None:
+    """A subtitle stream's language as the players name it ("fr", "en"), else as Jellyfin has it."""
+    return LANG2.get((stream.get("Language") or "").lower(), stream.get("Language"))
 
 
 def _subtitle_streams(item: dict) -> list[dict]:
@@ -196,7 +204,7 @@ async def _bazarr_target(clients: Clients, item: dict) -> dict | None:
                     jf, bz = _common_tail(path, m["path"])
                     return {"inst": inst, "jf": jf, "bz": bz, "type": "movie", "id": m["radarrId"]}
             elif item.get("Type") == "Episode":
-                series = await cache.get(("bazarr-series", inst), 600, call("/shows", start=0, length=-1))
+                series = await cache.get(("bazarr-series", inst), 600, call("/series", start=0, length=-1))
                 parts = path.split("/")
                 show = next((x for x in series.get("data", [])
                              if os.path.basename((x.get("path") or "").rstrip("/")) in parts[:-1]), None)
@@ -367,7 +375,7 @@ async def _jellyfin_search(clients: Clients, user: User, item: dict, item_id: st
 def _existing(item: dict, files: list[dict] | None, admin: bool, synced: bool) -> list[dict]:
     paths = {f["path"] for f in files or []}
     return [{
-        "index": s["Index"], "language": LANG2.get((s.get("Language") or "").lower(), s.get("Language")),
+        "index": s["Index"], "language": _language(s),
         "title": s.get("DisplayTitle") or s.get("Title"), "external": bool(s.get("IsExternal")),
         "canSync": synced and s.get("Path") in paths,
         "canDelete": admin and bool(s.get("IsExternal")),
@@ -398,9 +406,7 @@ async def _jellyfin_reads(clients: Clients, user: User, item_id: str, path: str,
     """Make Jellyfin read the title's files again, and wait until it lists `path`. Returns the stream, or None."""
     try:
         if user.is_admin:
-            await clients.jf(user.token, "POST", f"/Items/{item_id}/Refresh", params={
-                "metadataRefreshMode": "Default", "imageRefreshMode": "None",
-                "replaceAllMetadata": "false", "replaceAllImages": "false"})
+            await clients.jf(user.token, "POST", f"/Items/{item_id}/Refresh", params=_REFRESH_FILES)
         else:
             await clients.jf(user.token, "POST", "/Library/Media/Updated",
                              json={"Updates": [{"Path": path, "UpdateType": "Created" if created else "Modified"}]})
@@ -416,7 +422,7 @@ async def _jellyfin_reads(clients: Clients, user: User, item_id: str, path: str,
 
 
 def _stream_out(s: dict) -> dict:
-    return {"ok": True, "index": s["Index"], "language": LANG2.get((s.get("Language") or "").lower(), s.get("Language")),
+    return {"ok": True, "index": s["Index"], "language": _language(s),
             "title": s.get("DisplayTitle") or s.get("Title")}
 
 
@@ -499,7 +505,7 @@ async def download(clients: Clients, settings: Settings, user: User, item_id: st
         # The usual cause: the free account's 20 downloads a day are used up (Bazarr shares it). Say it until 01:00 UTC.
         _os_blocked_until = (time.time() // 86400 + 1) * 86400 + 3600
         raise HTTPException(504, t("OpenSubtitles sent nothing: the limit of 20 downloads a day is probably reached. Try again tomorrow"))
-    raise HTTPException(400, "Sous-titre inconnu")
+    raise HTTPException(400, t("Unknown subtitle"))
 
 
 async def _bazarr_file(clients: Clients, user: User, item_id: str, index: int) -> tuple[dict, dict, dict]:
@@ -522,7 +528,8 @@ async def sync(clients: Clients, settings: Settings, user: User, item_id: str, i
     before = _mtime(settings, f["path"])
     try:
         await clients.bazarr("PATCH", "/subtitles", inst=target["inst"], params={
-            "action": "sync", "language": f.get("code2") or "fr", "path": f["bz_path"], "type": target["type"],
+            "action": "sync", "language": f.get("code2") or settings.language,   # Bazarr gave no code: the instance's language
+            "path": f["bz_path"], "type": target["type"],
             "id": target["id"], "hi": str(bool(f.get("hi"))), "forced": str(bool(f.get("forced")))})
     except Upstream as exc:
         raise HTTPException(502, t("Bazarr could not start the re-timing")) from exc
@@ -549,9 +556,7 @@ async def delete(clients: Clients, user: User, item_id: str, index: int) -> dict
                 await clients.bazarr("DELETE", "/episodes/subtitles", inst=target["inst"],
                                      params={"seriesid": target["series"], "episodeid": target["id"], **params})
             cache.invalidate(lambda k: isinstance(k, tuple) and k[:1] == ("bazarr-search",))
-            await clients.jf(user.token, "POST", f"/Items/{item_id}/Refresh", params={
-                "metadataRefreshMode": "Default", "imageRefreshMode": "None",
-                "replaceAllMetadata": "false", "replaceAllImages": "false"})
+            await clients.jf(user.token, "POST", f"/Items/{item_id}/Refresh", params=_REFRESH_FILES)
         else:
             await clients.jf(user.token, "DELETE", f"/Videos/{item_id}/Subtitles/{index}")
     except Upstream as exc:

@@ -12,9 +12,9 @@ from typing import Any
 from fastapi import HTTPException
 
 from .i18n import LANG, t
-from . import catalog, frtext, history, imdb, letterboxd, library, movielens, people, quality, reco, requests, store, studios, tmdb, trakt, users
+from . import catalog, extras, frtext, history, imdb, jellyfin_db, letterboxd, library, movielens, people, quality, reco, requests, store, studios, tmdb, trakt, users
 from . import seasons as seasons_mod
-from .cache import cache
+from .cache import cache, prefetch
 from .clients import Clients, Upstream
 from .config import Settings
 from .library import Index
@@ -23,20 +23,6 @@ from .users import User
 ISO2_TO_3 = {"fr": "fre", "en": "eng", "ja": "jpn", "es": "spa", "de": "ger", "it": "ita", "ko": "kor",
              "zh": "chi", "pt": "por", "ru": "rus", "nl": "dut", "sv": "swe", "da": "dan", "no": "nor",
              "pl": "pol", "tr": "tur", "hi": "hin", "ar": "ara", "he": "heb", "fi": "fin", "cn": "chi"}
-
-
-async def _prefetch(coros: list, limit: int = 8) -> None:
-    """Warm the caches concurrently (bounded); errors are ignored here and surface later if needed."""
-    sem = asyncio.Semaphore(limit)
-
-    async def one(c: Any) -> None:
-        async with sem:
-            try:
-                await c
-            except Exception:
-                pass
-
-    await asyncio.gather(*(one(c) for c in coros))
 
 
 async def _gather(*aws: Any) -> list[Any]:
@@ -93,7 +79,7 @@ def _history_in_tmdb(h: history.SeriesHistory, lay: seasons_mod.Layout) -> histo
     return out
 
 
-async def _history_tmdb(clients: Clients, settings: Settings, user: User, idx: Index) -> dict[int, history.SeriesHistory]:
+async def history_tmdb(clients: Clients, settings: Settings, user: User, idx: Index) -> dict[int, history.SeriesHistory]:
     return await cache.swr(("series-history", user.id), 300, lambda: _history_tmdb_load(clients, settings, user, idx))
 
 
@@ -106,11 +92,11 @@ async def _history_tmdb_load(clients: Clients, settings: Settings, user: User, i
         tmdb_id = await tmdb.tmdb_for_external(clients, key)
         if tmdb_id:
             mapping[key] = tmdb_id
-    return history._merge_aliases(raw, mapping)
+    return history.merge_aliases(raw, mapping)
 
 
 async def new_seasons(clients: Clients, settings: Settings, user: User, idx: Index) -> list[dict]:
-    """"Nouvelles saisons de tes séries", from everything this person watched in Jellyfin (deleted series included):
+    """"Your shows continue", from everything this person watched in Jellyfin (deleted series included):
     - the next season is on the server ("Saison 7 disponible");
     - one or more seasons came out and are not on the server ("Saisons 4 à 6 sorties — à demander");
     - they stopped in the middle of a season whose next episode is no longer on the server ("Suite de la saison 4");
@@ -118,12 +104,12 @@ async def new_seasons(clients: Clients, settings: Settings, user: User, idx: Ind
     A series counts when they watched at least half of the last season they started (or its last episode), or, for a
     season they are in the middle of, a few episodes in the last 9 months."""
     async def compute() -> list[dict]:
-        hist = await _history_tmdb(clients, settings, user, idx)
+        hist = await history_tmdb(clients, settings, user, idx)
         today = dt.date.today()
         horizon = (today - dt.timedelta(days=3 * 365)).isoformat()
         cards: list[dict] = []
-        recent = [t for t, h in hist.items() if h.last_played[:10] >= horizon]
-        await _prefetch([tmdb.details(clients, "tv", t) for t in recent])
+        recent = [tid for tid, h in hist.items() if h.last_played[:10] >= horizon]
+        await prefetch([tmdb.details(clients, "tv", tid) for tid in recent])
         for tmdb_id, h in sorted(hist.items(), key=lambda kv: kv[1].last_played, reverse=True):
             if h.last_played[:10] < horizon or not h.seasons:
                 continue
@@ -220,7 +206,7 @@ async def _home_ready(clients: Clients, user: User, idx: Index) -> list[dict]:
         cards = []
         for card in await requests.my_requests(clients, user, limit=30):
             req = card.get("request") or {}
-            created = requests._parse(req.get("createdAt"))
+            created = requests.parse_time(req.get("createdAt"))
             if req.get("status") == "available" and created and created >= cutoff and not card.get("played"):
                 cards.append(card)
         return cards
@@ -233,7 +219,7 @@ async def _home_ready(clients: Clients, user: User, idx: Index) -> list[dict]:
 async def _filter_tmdb(clients: Clients, user: User, idx: Index, results: list[dict], limit: int,
                        seen: set[str]) -> list[dict]:
     """Drop what is already in the library or seen elsewhere on the page, and cinema-only movies."""
-    await _prefetch([tmdb.movie_release_state(clients, r["id"], r.get("releaseDate"))
+    await prefetch([tmdb.movie_release_state(clients, r["id"], r.get("releaseDate"))
                      for r in results[: limit * 2] if r.get("mediaType") == "movie"])
     out = []
     for r in results:
@@ -255,7 +241,7 @@ async def _filter_tmdb(clients: Clients, user: User, idx: Index, results: list[d
 async def _mixed_cards(clients: Clients, user: User, idx: Index, results: list[dict], limit: int,
                        seen: set[str]) -> list[dict]:
     """TMDB results in ranking order: library titles become library cards, the rest must be out (not cinema-only)."""
-    await _prefetch([tmdb.movie_release_state(clients, r["id"], r.get("releaseDate"))
+    await prefetch([tmdb.movie_release_state(clients, r["id"], r.get("releaseDate"))
                      for r in results[: limit * 2] if r.get("mediaType") == "movie"
                      and f"movie:{r['id']}" not in idx.by_key])
     out: list[dict] = []
@@ -280,7 +266,7 @@ async def _mixed_cards(clients: Clients, user: User, idx: Index, results: list[d
 async def _taste(clients: Clients, settings: Settings, user: User, idx: Index) -> "reco.Taste | None":
     """This profile's taste (cached with its recommendations), or None when Seerr is down."""
     try:
-        taste, _ = await reco.for_user(clients, settings, user, idx, lambda: _history_tmdb(clients, settings, user, idx))
+        taste, _ = await reco.for_user(clients, settings, user, idx, lambda: history_tmdb(clients, settings, user, idx))
         return taste
     except Upstream:
         return None
@@ -288,7 +274,7 @@ async def _taste(clients: Clients, settings: Settings, user: User, idx: Index) -
 
 async def personal_rows(clients: Clients, settings: Settings, user: User, idx: Index, seen: set[str]) -> list[dict]:
     """Rows built from this profile's own history (see reco.py)."""
-    _, p = await reco.for_user(clients, settings, user, idx, lambda: _history_tmdb(clients, settings, user, idx))
+    _, p = await reco.for_user(clients, settings, user, idx, lambda: history_tmdb(clients, settings, user, idx))
     rows: list[dict] = []
     on_server = [c for c in p.on_server if c["key"] not in seen][:20]
     seen.update(c["key"] for c in on_server)
@@ -317,7 +303,7 @@ async def because_you_watched(clients: Clients, user: User, idx: Index, seen: se
         picked.append((entry.media_type, entry.tmdb, item.get("SeriesName") or item.get("Name")))
         if len(picked) == 2:
             break
-    await _prefetch([tmdb.recommendations(clients, m, t) for m, t, _ in picked])
+    await prefetch([tmdb.recommendations(clients, mt, tid) for mt, tid, _ in picked])
     rows = []
     for media_type, tmdb_id, title in picked:
         try:
@@ -333,7 +319,7 @@ async def because_you_watched(clients: Clients, user: User, idx: Index, seen: se
 
 
 async def my_list(clients: Clients, user: User) -> list[dict]:
-    """"Ma liste": library titles as library cards, the others from TMDB (to request), newest first."""
+    """"My list": library titles as library cards, the others from TMDB (to request), newest first."""
     idx = await library.index(clients, user)
 
     async def card(key: str) -> dict | None:
@@ -352,8 +338,8 @@ async def my_list(clients: Clients, user: User) -> list[dict]:
 
 
 async def home(clients: Clients, settings: Settings, user: User, fast: bool = False) -> dict:
-    """The home rows. fast=True: only what comes straight from Jellyfin and the store (Reprendre, Ma liste, Prêt à
-    regarder, La suite de tes séries, the latest additions) so the apps show the page at once, then ask for the full
+    """The home rows. fast=True: only what comes straight from Jellyfin and the store (Continue watching, My list, Ready
+    to watch, Your shows continue, the latest additions) so the apps show the page at once, then ask for the full
     page and add the personal rows (recommendations, popular, trending) when they arrive."""
     idx = await library.index(clients, user)
     resume, nextup, latest_movies, latest_series, ready, seasons, trending = await _gather(
@@ -377,7 +363,6 @@ async def home(clients: Clients, settings: Settings, user: User, fast: bool = Fa
     # Continue watching: resume points first, then next episodes of series in progress.
     cont: list[dict] = []
     used: set[str] = set()
-    from . import extras
     for item in await extras.filter_continue(clients, user, (resume or {}).get("Items", []) + (nextup or {}).get("Items", []), idx):
         series_or_item = item.get("SeriesId") or item["Id"]
         if series_or_item in used or (user.lang_only and series_or_item not in idx.by_jf):   # the other version's
@@ -402,7 +387,7 @@ async def home(clients: Clients, settings: Settings, user: User, fast: bool = Fa
         rows.extend(await personal_rows(clients, settings, user, idx, seen))
     except Upstream:      # recommendations are a bonus: the home page must load without Seerr
         rows.extend(await because_you_watched(clients, user, idx, seen))
-    # Always: what is popular right now, films then series (on the server or to request), under "Recommandé pour toi".
+    # Always: what is popular right now, films then series (on the server or to request), under "Recommended for you".
     # Popular AND good: TMDB's popularity alone brings talk shows, soaps, cartoons and films nobody rated.
     taste = await _taste(clients, settings, user, idx)
     popular: list[dict] = []
@@ -432,12 +417,11 @@ RECO_ROWS = {"for-you", "for-you-server", "popular-movies", "popular-tv", "trend
 
 
 def _apply_feedback(user: User, rows: list[dict]) -> list[dict]:
-    """"Pas pour moi" leaves every suggestion row (and the new seasons); J'aime / J'adore / Déjà vu leave the
-    suggestions (they have seen it); "Retirer" leaves "La suite de tes séries" until a later season."""
-    from .extras import hidden_seasons, season_hidden
+    """"Not for me" leaves every suggestion row (and the new seasons); I like it / I love it / Seen elsewhere leave the
+    suggestions (they have seen it); "Remove" leaves "Your shows continue" until a later season."""
     fb = store.feedback(user.id)
-    hidden = hidden_seasons(user.id)
-    lb_seen = {f"movie:{t}" for t, f in letterboxd.films(user).items() if f.watched}    # seen on Letterboxd
+    hidden = extras.hidden_seasons(user.id)
+    lb_seen = {f"movie:{tid}" for tid, f in letterboxd.films(user).items() if f.watched}    # seen on Letterboxd
     if not fb and not hidden and not lb_seen:
         return rows
     disliked = {k for k, (r, _) in fb.items() if r == -1}
@@ -446,7 +430,7 @@ def _apply_feedback(user: User, rows: list[dict]) -> list[dict]:
         if row["id"] in RECO_ROWS or row["id"].startswith("reco-"):
             row["items"] = [c for c in row["items"] if c["key"] not in disliked and c["key"] not in known]
         elif row["id"] == "new-seasons":
-            row["items"] = [c for c in row["items"] if c["key"] not in disliked and not season_hidden(hidden, c)]
+            row["items"] = [c for c in row["items"] if c["key"] not in disliked and not extras.season_hidden(hidden, c)]
     return [r for r in rows if r["items"]]
 
 
@@ -469,7 +453,7 @@ async def _latest(clients: Clients, user: User, kind: str) -> list[dict]:
     return out[:20]
 
 
-# ---------- "à découvrir" under Films / Séries (infinite) ----------
+# ---------- "To discover" under Movies / Shows (infinite) ----------
 
 # Genre chips come from the library (French names); TMDB needs its own ids, which differ for films and series.
 TMDB_GENRE_IDS = {
@@ -500,11 +484,11 @@ async def discover(clients: Clients, settings: Settings, user: User, media_type:
     if lb and lb_on and lb != "unwatched":
         return await _letterboxd_discover(clients, user, idx, lb, page, genre_id, min_rating)
     # Films already seen on Letterboxd are not suggestions.
-    lb_seen = {f"movie:{t}" for t, f in letterboxd.films(user).items() if f.watched} if lb_on else set()
+    lb_seen = {f"movie:{tid}" for tid, f in letterboxd.films(user).items() if f.watched} if lb_on else set()
     results: list[dict] = []
     if page == 1:
         try:
-            _, p = await reco.for_user(clients, settings, user, idx, lambda: _history_tmdb(clients, settings, user, idx))
+            _, p = await reco.for_user(clients, settings, user, idx, lambda: history_tmdb(clients, settings, user, idx))
             mine = [r for r in p.to_request if r.get("mediaType") == media_type]
             if genre_id:
                 mine = [r for r in mine if genre_id in (r.get("genreIds") or [])]
@@ -602,7 +586,7 @@ async def browse(clients: Clients, user: User, media_type: str, sort: str, genre
         entries.sort(key=lambda e: item(e).get("RunTimeTicks") or 10**15)
     else:  # added
         entries.sort(key=lambda e: max(v.get("DateCreated") or "" for v in e.versions.values()), reverse=True)
-    # The library's genres plus the usual ones (a genre with nothing on the server still has "À découvrir").
+    # The library's genres plus the usual ones (a genre with nothing on the server still has "To discover").
     genres = sorted({GROUP_OF.get(g, g) for e in idx.by_key.values() if e.media_type == media_type
                      for v in e.versions.values() for g in genres_fr(v)} - {"Téléfilm"} | USUAL_GENRES, key=catalog.norm)
     page = entries[start : start + limit]
@@ -612,15 +596,14 @@ async def browse(clients: Clients, user: User, media_type: str, sort: str, genre
 
 def _uhd_ids(db_path: str) -> set[str]:
     """Jellyfin ids of the films in 4K and of the series with at least one episode in 4K (jellyfin.db, read-only)."""
-    import sqlite3
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    conn = jellyfin_db.connect(db_path)
     try:
         rows = conn.execute("SELECT Id FROM BaseItems WHERE Type LIKE '%.Movie' AND Width >= 3200 "
                             "UNION SELECT DISTINCT SeriesId FROM BaseItems WHERE Type LIKE '%.Episode' AND Width >= 3200 "
                             "AND SeriesId IS NOT NULL").fetchall()
     finally:
         conn.close()
-    return {r[0].replace("-", "").lower() for r in rows}
+    return {jellyfin_db.plain(r[0]) for r in rows}
 
 
 async def uhd_ids(settings: Settings) -> set[str]:
@@ -640,7 +623,7 @@ async def _letterboxd_discover(clients: Clients, user: User, idx: Index, lb: str
     films.sort(key=lambda f: (f.rating or 0, f.date or ""), reverse=True)
     size = 24
     chunk = films[(page - 1) * size : page * size]
-    await _prefetch([tmdb.details(clients, "movie", f.tmdb) for f in chunk])
+    await prefetch([tmdb.details(clients, "movie", f.tmdb) for f in chunk])
     cards = []
     for f in chunk:
         try:
@@ -661,7 +644,7 @@ def _letterboxd_rows(user: User, idx: Index) -> list[tuple[str, str, list[dict]]
     films = letterboxd.films(user)
     if not films:
         return []
-    on = [(f, idx.by_key[f"movie:{t}"]) for t, f in films.items() if f"movie:{t}" in idx.by_key]
+    on = [(f, idx.by_key[f"movie:{tid}"]) for tid, f in films.items() if f"movie:{tid}" in idx.by_key]
     watch = sorted((x for x in on if x[0].watchlist), key=lambda x: x[0].date or "", reverse=True)
     five = sorted((x for x in on if (x[0].rating or 0) >= 5), key=lambda x: x[0].tmdb)
     random.Random(f"{user.id}:{dt.date.today()}").shuffle(five)
@@ -701,11 +684,11 @@ async def details(clients: Clients, settings: Settings, user: User, media_type: 
         for item in entry.versions.values():
             imdb_id = imdb_id or (item.get("ProviderIds") or {}).get("Imdb")
     out["imdb"] = imdb.rating(imdb_id)
-    from . import extras
-    out["trailer"] = await _trailer(clients, media_type, tmdb_id, d, user.prefs.lang)
-    if users.meta_lang(user, d.get("originalLanguage")) == "en":      # English for this profile (French originals: no)
+    out["trailer"] = await trailer(clients, media_type, tmdb_id, d, user.prefs.lang)
+    reader = users.meta_lang(user, d.get("originalLanguage"))      # French originals stay French
+    if reader != tmdb.LANG:          # `d` is in the instance's language: this profile reads another one
         try:
-            den = await tmdb.details(clients, media_type, tmdb_id, "en")
+            den = await tmdb.details(clients, media_type, tmdb_id, reader)
             out["overview"] = den.get("overview") or out["overview"]
             out["tagline"] = den.get("tagline") or out["tagline"]
             if not entry:
@@ -808,11 +791,10 @@ async def details(clients: Clients, settings: Settings, user: User, media_type: 
     return out
 
 
-async def _trailer(clients: Clients, media_type: str, tmdb_id: int, d: dict, lang: str) -> dict | None:
+async def trailer(clients: Clients, media_type: str, tmdb_id: int, d: dict, lang: str) -> dict | None:
     """The trailer in the version's language: the dub's for a dubbed version; else the original one (for Korean,
     Japanese… the English one first — usually subtitled — then the original). TMDB only returns the videos of the
     language asked, so each is a separate (cached) lookup; the other languages are the fallback."""
-    from . import extras
     orig = d.get("originalLanguage") or "en"
     dub = users.VERSION_AUDIO.get(lang, "original")
     vo_langs = [orig] if orig in ("en", "fr") else ["en", orig]
@@ -850,7 +832,7 @@ async def after(clients: Clients, user: User, media_type: str, tmdb_id: int) -> 
 
 
 async def similar(clients: Clients, user: User, media_type: str, tmdb_id: int) -> list[dict]:
-    """"Titres similaires" on a title page ("More like this"): TMDB recommendations re-ranked by fame and
+    """"More like this" on a title page: TMDB recommendations re-ranked by fame and
     rating (page 1 alone is obscure), library titles shown as playable, cinema-only films left out."""
     idx = await library.index(clients, user)
     try:
@@ -872,7 +854,7 @@ async def similar(clients: Clients, user: User, media_type: str, tmdb_id: int) -
             signals[r["id"]] = (i, None)
     # Crossed with MovieLens (films) and Trakt (series and films): what the same people liked / watched.
     near = (movielens.similar(tmdb_id, 30) if media_type == "movie" else []) + await trakt.related(media_type, tmdb_id)
-    await _prefetch([tmdb.details(clients, media_type, tid) for tid, _ in near if tid not in pool])
+    await prefetch([tmdb.details(clients, media_type, tid) for tid, _ in near if tid not in pool])
     for tid, sim in near:
         if tid not in pool:
             try:
@@ -1055,7 +1037,7 @@ _MONTHS = {"fr": ["janvier", "février", "mars", "avril", "mai", "juin", "juille
                   "November", "December"]}
 
 
-def fr_date(iso: str | None, year: bool = False) -> str:
+def long_date(iso: str | None, year: bool = False) -> str:
     """"2026-09-04" -> "4 septembre" / "September 4" (or with the year), in the profile's language."""
     if not iso or len(iso) < 10:
         return ""
@@ -1074,22 +1056,22 @@ def short_date(iso: str) -> str:
 def release_texts(rel: dict, requested: bool = False) -> tuple[str, str, str]:
     """(card badge, card subtitle, title-page note) for a film not watchable at home yet."""
     home, cinema = rel.get("homeDate"), rel.get("cinemaDate")
-    online = t("online release planned on {date}", date=fr_date(home, True)) if home else t("online release date not announced yet")
+    online = t("online release planned on {date}", date=long_date(home, True)) if home else t("online release date not announced yet")
     then = (t("Requested: it will be downloaded by itself as soon as it is out online.")
             if requested else t("You can request it already: it will be downloaded by itself as soon as it is out online."))
     if rel["state"] == "cinema":
-        since = t(" since {date}", date=fr_date(cinema)) if cinema else ""
-        return (t("In cinemas"), t("In cinemas · online on {date}", date=fr_date(home)) if home else t("In cinemas · not online yet"),
+        since = t(" since {date}", date=long_date(cinema)) if cinema else ""
+        return (t("In cinemas"), t("In cinemas · online on {date}", date=long_date(home)) if home else t("In cinemas · not online yet"),
                 t("In cinemas{since}, not online yet ({online}). {then}", since=since, online=online, then=then))
-    when = t("on {date}", date=fr_date(cinema, True)) if cinema else t("soon")
-    return (t("Out on {date}", date=fr_date(cinema)) if cinema else t("Not out yet"),
+    when = t("on {date}", date=long_date(cinema, True)) if cinema else t("soon")
+    return (t("Out on {date}", date=long_date(cinema)) if cinema else t("Not out yet"),
             t("In cinemas {when}", when=when) if cinema else t("Not out yet"),
             t("Not out yet: in cinemas {when} ({online}). {then}", when=when, online=online, then=then))
 
 
 async def mark_release(clients: Clients, cards: list[dict]) -> list[dict]:
-    """Films only in cinemas (or not out yet), wherever they show up (search, Ma liste, Mes demandes, sagas…):
-    a clear "Au cinéma" label and when they come out online, instead of a plain "À demander" / "Demandé"."""
+    """Films only in cinemas (or not out yet), wherever they show up (search, My list, My requests, sagas…):
+    a clear "In cinemas" label and when they come out online, instead of a plain "Request" / "Requested"."""
     todo = [c for c in cards if c.get("mediaType") == "movie" and c.get("tmdbId")
             and c.get("status") in ("missing", "requested", "cinema", "upcoming")]
     states = await _gather(*(tmdb.movie_release_state(clients, c["tmdbId"], f"{c['year']}-12-31" if c.get("year") else None)
@@ -1206,7 +1188,7 @@ async def _none() -> None:
 
 async def calendar(clients: Clients, settings: Settings, user: User, days: int) -> list[dict]:
     idx = await library.index(clients, user)
-    followed: set[int] = set(await _followed_series(clients, settings, user, idx))
+    followed: set[int] = set(await followed_series(clients, settings, user, idx))
     start = dt.date.today()
     end = start + dt.timedelta(days=days)
     sources = await _gather(*[
@@ -1235,11 +1217,11 @@ async def calendar(clients: Clients, settings: Settings, user: User, days: int) 
     return out
 
 
-async def _followed_series(clients: Clients, settings: Settings, user: User, idx: Index) -> list[int]:
+async def followed_series(clients: Clients, settings: Settings, user: User, idx: Index) -> list[int]:
     async def compute() -> list[int]:
-        hist = await _history_tmdb(clients, settings, user, idx)
+        hist = await history_tmdb(clients, settings, user, idx)
         horizon = (dt.date.today() - dt.timedelta(days=2 * 365)).isoformat()
-        ids = {t for t, h in hist.items() if h.last_played[:10] >= horizon}
+        ids = {tid for tid, h in hist.items() if h.last_played[:10] >= horizon}
         if user.seerr_id is not None:
             try:
                 data = await clients.seerr("GET", f"/user/{user.seerr_id}/requests", params={"take": 100})

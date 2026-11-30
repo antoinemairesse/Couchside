@@ -14,7 +14,7 @@ import { MyListPage } from './pages/MyList'
 import { StatsPage } from './pages/Stats'
 import { AdminPage } from './pages/Admin'
 import { PartyPage } from './pages/Party'
-import { go } from './router'
+import { canGoBack, go, goBack, stampHistory } from './router'
 import { setLang, t } from './i18n'
 import { SetupPage } from './pages/Setup'
 
@@ -36,18 +36,15 @@ class PageBoundary extends Component<{ children: ReactNode }, { error: string | 
 }
 
 const path0 = (hash: string) => hash.split('?')[0]
+/** A link with a broken "%" escape ("#/title/%E0") threw outside every error boundary: blank app. */
+const decodeKey = (s: string) => { try { return decodeURIComponent(s) } catch { return s } }
 
-/** Where we are in this tab's history (history.state.idx: 0 = the page the app opened on), so a Back arrow shows only
- *  when there is somewhere to go back to — the app installed on a phone or computer has no browser buttons. */
-let historyIdx = 0
-function stampHistory() {
-  const st = (history.state ?? {}) as { idx?: number }
-  if (typeof st.idx === 'number') { historyIdx = st.idx; return }
-  historyIdx += 1                 // a page opened anew (Back / Forward bring their own idx)
-  try { history.replaceState({ ...st, idx: historyIdx }, '') } catch { /* rate-limited */ }
-}
-const canGoBack = () => ((history.state as { idx?: number } | null)?.idx ?? 0) > 0
-const goBack = () => (canGoBack() ? history.back() : go('/'))
+/** The profile whose language was last applied: once per sign-in / profile, not at every render — the app is redrawn
+ *  from the top on a language change, and re-applying it then undid the setup page's language switch at once. */
+let langAppliedFor: object | null = null
+
+
+let restoring = 0
 
 function useHash() {
   const [hash, setHash] = useState(location.hash.slice(1) || '/')
@@ -55,16 +52,18 @@ function useHash() {
     if (typeof (history.state as { idx?: number } | null)?.idx !== 'number') {
       try { history.replaceState({ ...(history.state ?? {}), idx: 0 }, '') } catch { /* rate-limited */ }
     }
-    historyIdx = (history.state as { idx: number }).idx ?? 0
+    stampHistory()                // records the opening page's index
     // Back / forward: the page comes back where it was (its scroll is kept in the history entry); a new page starts
     // at the top. Pages render their data asynchronously, so the scroll is applied once the page is tall enough.
     const f = () => {
       stampHistory()
       setHash(location.hash.slice(1) || '/')
+      const gen = ++restoring        // a newer page change cancels this restore (it scrolled the next page)
       const target = (history.state as { scroll?: number } | null)?.scroll
       if (!target) { window.scrollTo(0, 0); return }
       const until = Date.now() + 4000
       const tick = () => {
+        if (gen !== restoring) return
         if (document.documentElement.scrollHeight - innerHeight >= target - 2) window.scrollTo(0, target)
         else if (Date.now() < until) requestAnimationFrame(tick)
       }
@@ -95,7 +94,7 @@ const ADMIN_ITEM: [string, string, IconName] = ['/admin', 'Administration', 'shi
 
 /** Unread notifications, refreshed every 5 minutes (badge on the bell). */
 const newsState = { unseen: 0, listeners: new Set<() => void>() }
-export const setUnseen = (n: number) => { newsState.unseen = n; newsState.listeners.forEach(f => f()) }
+const setUnseen = (n: number) => { newsState.unseen = n; newsState.listeners.forEach(f => f()) }
 // One poller for every badge (the rail and the phone bars are both mounted), not while the tab is hidden.
 let unseenUsers = 0
 let unseenTimer: ReturnType<typeof setInterval> | undefined
@@ -132,7 +131,7 @@ function Rail({ path }: { path: string }) {
   const unseen = useUnseen()
   const items = session.me?.isAdmin ? [...RAIL.slice(0, -1), ADMIN_ITEM, RAIL[RAIL.length - 1]] : RAIL
   return (
-    <nav className="rail" aria-label="Menu">
+    <nav className="rail" aria-label={t('Menu')}>
       <div className="rail-col">
         <a href="#/" className="rail-logo"><Logo height="calc(26 * var(--dp))" /></a>
         {path !== '/' && canGoBack() && (
@@ -148,7 +147,9 @@ function Rail({ path }: { path: string }) {
         {items.map(([href, label, icon]) => (
           <a key={href} href={href === '#random' ? undefined : '#' + href} role="button" tabIndex={0}
             className={`rail-item ${isActive(path, href) ? 'on' : ''}`}
-            onClick={href === '#random' ? e => { e.preventDefault(); randomPick() } : undefined}>
+            onClick={href === '#random' ? e => { e.preventDefault(); randomPick() } : undefined}
+            // A link without href is not activated by the keyboard: Enter / Space did nothing on "Surprise me".
+            onKeyDown={href === '#random' ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); randomPick() } } : undefined}>
             <span className="rail-icon"><Icon name={icon} size="calc(26 * var(--dp))" />
               {href === '/notifications' && unseen > 0 && <span className="badge-dot">{unseen > 9 ? '9+' : unseen}</span>}</span>
             <span className="rail-label">{t(label)}</span>
@@ -187,14 +188,14 @@ function PhoneBars({ path }: { path: string }) {
               <Icon name="back" size={26} /></button>
           : <a href="#/" className="topbar-logo" aria-label={t('Home')}><Logo height={22} /></a>}
         <div className="topbar-right">
-          <a href="#/notifications" className={`icon-btn topbar-bell ${isActive(path, '/notifications') ? 'on' : ''}`} aria-label="Notifications">
+          <a href="#/notifications" className={`icon-btn topbar-bell ${isActive(path, '/notifications') ? 'on' : ''}`} aria-label={t('Notifications')}>
             <Icon name="bell" size={24} />{unseen > 0 && <span className="badge-dot">{unseen > 9 ? '9+' : unseen}</span>}</a>
           <a href="#/calendar" className={`icon-btn ${isActive(path, '/calendar') ? 'on' : ''}`} aria-label={t('Calendar')}><Icon name="calendar" size={24} /></a>
           <button className="icon-btn" aria-label={t('Surprise me')} onClick={randomPick}><Icon name="shuffle" size={24} /></button>
           <a href="#/settings" className="topbar-avatar" aria-label={t('Settings')}><ProfileAvatar size="30px" /></a>
         </div>
       </header>
-      <nav className="tabbar" aria-label="Sections">
+      <nav className="tabbar" aria-label={t('Sections')}>
         {TABS.map(([href, label, icon]) => (
           <a key={href} href={'#' + href} className={isActive(path, href) ? 'on' : ''}>
             <Icon name={icon} size={24} /><span>{t(label)}</span>
@@ -207,10 +208,6 @@ function PhoneBars({ path }: { path: string }) {
 
 /** The whole app (pages, menus, player). */
 export default function App() {
-  return <Pages />
-}
-
-function Pages() {
   const hash = useHash()
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -225,7 +222,12 @@ function Pages() {
   }, [])
 
   // The profile's language once known (a change redraws the whole app, see main.tsx).
-  useEffect(() => { if (session.me?.prefs.uiLang) setLang(session.me.prefs.uiLang) })
+  useEffect(() => {
+    const me = session.me
+    if (!me || me === langAppliedFor) return
+    langAppliedFor = me
+    if (me.prefs.uiLang) setLang(me.prefs.uiLang)
+  })
 
   useEffect(() => {
     if (ready && session.current && !session.me) {
@@ -235,7 +237,7 @@ function Pages() {
     }
   }, [ready, hash])
 
-  if (error) return <div className="loading">{t('Cannot reach the server: {error}', { error })}</div>
+  if (error) return <Loading text={t('Cannot reach the server: {error}', { error })} />
   if (!ready) return <Loading />
   if (!session.configured || path0(hash) === '/setup') return <SetupPage />
 
@@ -264,7 +266,7 @@ function Pages() {
   else if (path === '/settings') page = <SettingsPage onChange={rerender} />
   else if (path === '/notifications') page = <NewsPage onSeen={() => setUnseen(0)} />
   else if (path === '/admin') page = <AdminPage />
-  else if (path.startsWith('/title/')) page = <DetailPage key={path} itemKey={decodeURIComponent(path.slice(7))} season={params.get('s')} />
+  else if (path.startsWith('/title/')) page = <DetailPage key={path} itemKey={decodeKey(path.slice(7))} season={params.get('s')} />
   else page = <HomePage />
   return (
     <div className="app">

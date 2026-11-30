@@ -28,7 +28,7 @@ def init(data_dir: str) -> None:
             value TEXT NOT NULL,       -- JSON
             updated REAL NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS feedback (   -- 👎 / 👍 / 👍👍 and "Déjà vu" per profile and title (recommendations)
+        CREATE TABLE IF NOT EXISTS feedback (   -- 👎 / 👍 / 👍👍 and "Seen elsewhere" per profile and title (recommendations)
             user_id TEXT NOT NULL,
             key TEXT NOT NULL,          -- "movie:603", "tv:1396"
             rating INTEGER,             -- -1 pas pour moi, 1 j'aime, 2 j'adore, NULL none
@@ -42,7 +42,7 @@ def init(data_dir: str) -> None:
             added REAL NOT NULL,
             PRIMARY KEY (user_id, key)
         );
-        CREATE TABLE IF NOT EXISTS hidden_continue (   -- "Retirer de Reprendre" (until it is played again)
+        CREATE TABLE IF NOT EXISTS hidden_continue (   -- "Remove from Continue watching" (until it is played again)
             user_id TEXT NOT NULL,
             key TEXT NOT NULL,
             hidden_at REAL NOT NULL,
@@ -69,14 +69,14 @@ def init(data_dir: str) -> None:
             imported_at REAL, synced_at REAL,
             unmatched TEXT              -- titles of the export not found on TMDB, one per line
         );
-        CREATE TABLE IF NOT EXISTS hidden_seasons (    -- "Retirer de « La suite de tes séries »" (until a later season)
+        CREATE TABLE IF NOT EXISTS hidden_seasons (    -- "Remove from “Your shows continue”" (until a later season)
             user_id TEXT NOT NULL,
             key TEXT NOT NULL,          -- "tv:1396"
             season INTEGER NOT NULL,    -- the season the card was about
             hidden_at REAL NOT NULL,
             PRIMARY KEY (user_id, key)
         );
-        CREATE TABLE IF NOT EXISTS issues (            -- "Signaler un problème" (player), read on the admin page
+        CREATE TABLE IF NOT EXISTS issues (            -- "Report a problem" (player), read on the admin page
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT NOT NULL,
             user_name TEXT NOT NULL,
@@ -225,7 +225,7 @@ def put_blob(key: str, value: object) -> None:
         _conn.commit()
 
 
-# ---------- "Ma liste" ----------
+# ---------- "My list" ----------
 
 def mylist_keys(user_id: str) -> list[str]:
     assert _conn

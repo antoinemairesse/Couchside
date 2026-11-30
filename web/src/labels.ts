@@ -25,15 +25,32 @@ export const ratingLabel = (r: number) => `★ ${decimal(r)}`
 export const runtimeLabel = (minutes: number, movie: boolean) =>
   movie ? `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}` : t('{n} min / ep.', { n: minutes })
 
-const names = (() => { try { return new Intl.DisplayNames([getLang()], { type: 'language' }) } catch { return null } })()
+// Per interface language: built once at load, the track names stayed in the first language after a switch.
+const namesByLang = new Map<string, Intl.DisplayNames | null>()
+const names = () => {
+  const l = getLang()
+  if (!namesByLang.has(l)) {
+    let n: Intl.DisplayNames | null = null
+    try { n = new Intl.DisplayNames([l], { type: 'language' }) } catch { /* old browser */ }
+    namesByLang.set(l, n)
+  }
+  return namesByLang.get(l) ?? null
+}
 const ISO3: Record<string, string> = { fre: 'fr', fra: 'fr', eng: 'en', jpn: 'ja', spa: 'es', ger: 'de', deu: 'de', ita: 'it', por: 'pt', kor: 'ko', chi: 'zh', zho: 'zh', rus: 'ru', ara: 'ar', dut: 'nl', nld: 'nl', pol: 'pl', swe: 'sv', dan: 'da', nor: 'no', fin: 'fi', tur: 'tr', hin: 'hi', heb: 'he' }
 
-export function languageName(code?: string | null): string | null {
+/** Jellyfin's three-letter language codes ("fre", "eng") as two letters ("fr", "en"), to compare with the profile's. */
+export function lang2(code?: string | null): string | null {
+  if (!code) return null
+  const c = code.toLowerCase()
+  return ISO3[c] ?? c.slice(0, 2)
+}
+
+function languageName(code?: string | null): string | null {
   const c = code?.trim().toLowerCase()
   if (!c || c === 'und') return null
   const two = c.length === 3 ? ISO3[c] ?? c : c
   try {
-    const n = names?.of(two)
+    const n = names()?.of(two)
     if (n && n.toLowerCase() !== two) return n.charAt(0).toUpperCase() + n.slice(1)
   } catch { /* unknown code */ }
   return code!
