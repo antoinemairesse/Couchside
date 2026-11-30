@@ -137,7 +137,7 @@ def init(data_dir: str) -> None:
         _conn.execute("ALTER TABLE news ADD COLUMN pushed INTEGER NOT NULL DEFAULT 0")
         _conn.execute("UPDATE news SET pushed=1")
     cols = {r[1] for r in _conn.execute("PRAGMA table_info(prefs)")}
-    for col in ("meta_lang", "avatar", "sub_size", "sub_bg", "lang_only", "ui_lang"):
+    for col in ("meta_lang", "avatar", "sub_size", "sub_bg", "lang_only", "ui_lang", "skip_intro"):
         if col not in cols:
             _conn.execute(f"ALTER TABLE prefs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     _conn.commit()
@@ -153,12 +153,13 @@ class Prefs:
     sub_bg: str = ""         # "1" = subtitles on a dark box
     lang_only: str = ""      # "1" = only the titles that exist in `lang`; "" = every version's
     ui_lang: str = ""        # interface: "en" | "fr" ("" = the instance's language)
+    skip_intro: str = ""     # "1" = intros and recaps are skipped by themselves (the button still shows a moment)
 
 
 def get_prefs(user_id: str, default_lang: str) -> Prefs:
     assert _conn
     with _lock:
-        row = _conn.execute("SELECT lang, vo_subtitles, meta_lang, avatar, sub_size, sub_bg, lang_only, ui_lang FROM prefs WHERE user_id=?",
+        row = _conn.execute("SELECT lang, vo_subtitles, meta_lang, avatar, sub_size, sub_bg, lang_only, ui_lang, skip_intro FROM prefs WHERE user_id=?",
                             (user_id,)).fetchone()
     return Prefs(*row) if row else Prefs(default_lang, "")
 
@@ -167,12 +168,13 @@ def set_prefs(user_id: str, prefs: Prefs) -> None:
     assert _conn
     with _lock:
         _conn.execute(
-            "INSERT INTO prefs(user_id, lang, vo_subtitles, meta_lang, avatar, sub_size, sub_bg, lang_only, ui_lang) VALUES(?,?,?,?,?,?,?,?,?) "
+            "INSERT INTO prefs(user_id, lang, vo_subtitles, meta_lang, avatar, sub_size, sub_bg, lang_only, ui_lang, skip_intro) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET lang=excluded.lang, vo_subtitles=excluded.vo_subtitles, "
             "meta_lang=excluded.meta_lang, avatar=excluded.avatar, sub_size=excluded.sub_size, sub_bg=excluded.sub_bg, "
-            "lang_only=excluded.lang_only, ui_lang=excluded.ui_lang",
+            "lang_only=excluded.lang_only, ui_lang=excluded.ui_lang, skip_intro=excluded.skip_intro",
             (user_id, prefs.lang, prefs.vo_subtitles, prefs.meta_lang, prefs.avatar, prefs.sub_size, prefs.sub_bg,
-             prefs.lang_only, prefs.ui_lang),
+             prefs.lang_only, prefs.ui_lang, prefs.skip_intro),
         )
         _conn.commit()
 

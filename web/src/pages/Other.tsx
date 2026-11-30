@@ -135,6 +135,7 @@ export function SettingsPage({ onChange }: { onChange: () => void }) {
           </div>
         </div>
       )}
+      <a className="btn btn-secondary settings-stats" href="#/stats"><span>{t('My viewing stats')}</span></a>
       <h3 className="settings-label">{t('Language')}</h3>
       <div className="chips">
         <Chip on={(me.prefs.uiLang ?? getLang()) === 'en'} onClick={() => save({ ...me.prefs, uiLang: 'en' })}>English</Chip>
@@ -171,6 +172,12 @@ export function SettingsPage({ onChange }: { onChange: () => void }) {
         <Chip on={!!me.prefs.subBackground} onClick={() => save({ ...me.prefs, subBackground: true })}>{t('Black background')}</Chip>
       </div>
       <p className="settings-note">{t('Size of the subtitles in the player, and a black box to read them better.')}</p>
+      <h3 className="settings-label">{t('Opening credits')}</h3>
+      <div className="chips">
+        <Chip on={!me.prefs.skipIntro} onClick={() => save({ ...me.prefs, skipIntro: false })}>{t('“Skip intro” button')}</Chip>
+        <Chip on={!!me.prefs.skipIntro} onClick={() => save({ ...me.prefs, skipIntro: true })}>{t('Skip automatically')}</Chip>
+      </div>
+      <p className="settings-note">{t('Automatically: the intro and the recap are skipped by themselves after a second and a half. Going back into the intro lets it play.')}</p>
       {me.letterboxd && <LetterboxdSettings />}
       <PushSettings />
       <div className="settings-buttons">

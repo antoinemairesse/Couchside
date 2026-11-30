@@ -1,8 +1,8 @@
 // Building blocks shared by the pages: same shapes,
 // colours, text sizes (in --dp, the TV's unit) and the same "focused" look (white border + zoom) on hover.
-import { useEffect, useId, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type WheelEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode, type WheelEvent } from 'react'
 import { createPortal } from 'react-dom'
-import type { Card, Storage } from '../types'
+import type { Card, ServerLoadInfo, Storage } from '../types'
 import { Api, friendly, gigabytes, image, myList, multiVersion, versionLabel } from '../api'
 import { ageLabel } from '../labels'
 import { LOGO, LOGO_COLORS } from '../logo'
@@ -180,6 +180,26 @@ const preview = {
   close() { clearTimeout(this.timer); if (this.state) { this.state = null; this.emit() } },
 }
 
+const trailerKeys = new Map<string, Promise<string | null>>()
+
+/** Netflix web: the preview card plays the trailer, silent, a moment after it opens (computers only: the preview
+ *  itself only opens with a mouse). The picture stays until the video really plays. */
+function PreviewTrailer({ itemKey }: { itemKey: string }) {
+  const [video, setVideo] = useState<string | null>(null)
+  const [shown, setShown] = useState(false)
+  useEffect(() => {
+    let alive = true
+    if (!trailerKeys.has(itemKey)) trailerKeys.set(itemKey, Api.trailerKey(itemKey).then(r => r.key).catch(() => null))
+    const t = setTimeout(() => trailerKeys.get(itemKey)!.then(k => { if (alive && k) setVideo(k) }), 700)
+    return () => { alive = false; clearTimeout(t) }
+  }, [itemKey])
+  if (!video) return null
+  const src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(video)}?autoplay=1&mute=1&controls=0&rel=0` +
+    `&modestbranding=1&playsinline=1&iv_load_policy=3&disablekb=1&loop=1&playlist=${encodeURIComponent(video)}`
+  return <iframe className={`cprev-video ${shown ? 'on' : ''}`} src={src} title={t('Trailer')} tabIndex={-1}
+    allow="autoplay; encrypted-media" onLoad={() => setTimeout(() => setShown(true), 900)} />
+}
+
 /** Mounted once (App): the floating preview card. */
 export function CardPreviewLayer({ onPlay, onOpen }: { onPlay: (c: Card) => void; onOpen: (c: Card) => void }) {
   const [, bump] = useState(0)
@@ -194,7 +214,7 @@ export function CardPreviewLayer({ onPlay, onOpen }: { onPlay: (c: Card) => void
   const st = preview.state
   if (!st) return null
   const { card, rect } = st
-  const w = rect.width * 1.5
+  const w = Math.max(rect.width * 1.5, 320)        // a poster is narrower than a home card
   const left = Math.min(Math.max(8, rect.left + rect.width / 2 - w / 2), window.innerWidth - w - 8)
   const h = w * 9 / 16 + 170                       // art + buttons and facts
   const top = Math.max(8, Math.min(rect.top + rect.height / 2 - (w * 9 / 16) / 2 - 20, window.innerHeight - h - 8))
@@ -206,6 +226,7 @@ export function CardPreviewLayer({ onPlay, onOpen }: { onPlay: (c: Card) => void
       <button className="cprev-art" onClick={() => { preview.close(); onOpen(card) }}>
         {img && <img src={img} alt="" />}
         <span className="cprev-shade" />
+        <PreviewTrailer itemKey={card.key} />
         {card.logo ? <TitleLogo className="cprev-logo" title={card.title} logo={card.logo} /> : <span className="cprev-title">{card.title}</span>}
         {pct > 0 && <Progress className="cprev-progress" value={pct} />}
       </button>
@@ -251,13 +272,18 @@ function MyListRound({ itemKey }: { itemKey: string }) {
 }
 
 /** Poster card for the Films / Séries grids (TV PosterCard), title underneath. */
-export function PosterCard({ card, onOpen, inRow, rowId }: { card: Card; onOpen: (c: Card) => void; inRow?: boolean; rowId?: string }) {
+export function PosterCard({ card, onOpen, inRow, rowId, hoverPreview }: {
+  card: Card; onOpen: (c: Card) => void; inRow?: boolean; rowId?: string
+  hoverPreview?: boolean     // the same preview card as the home rows on mouse hover (My list: ✓ takes it off the list)
+}) {
   const badge = badgeOf(card)
   const dl = card.request?.download
   const [menu, setMenu] = useState(false)
   return (
     <div className={`pcell ${inRow ? 'in-row' : ''}`}>
-      <button className="pcard" onClick={() => onOpen(card)} title={card.title ?? ''}>
+      <button className="pcard" onClick={() => onOpen(card)} title={hoverPreview ? undefined : card.title ?? ''}
+        onMouseEnter={hoverPreview ? e => preview.hover(card, e.currentTarget, rowId) : undefined}
+        onMouseLeave={hoverPreview ? () => preview.leave() : undefined}>
         {card.poster ? <img src={image(card.poster)} alt="" loading="lazy" /> : <span className="pcard-name">{card.title}</span>}
         <span className="badges small">
           {badge && <span className="badge small" style={{ background: badge[1] }}>{badge[0]}</span>}
@@ -288,17 +314,40 @@ export function PosterCard({ card, onOpen, inRow, rowId }: { card: Card; onOpen:
 }
 
 /** A titled horizontal row (TV CardRow). With a mouse, arrows scroll it a page at a time. */
-export function CardRow({ title, cards, onOpen, onFocus, children, posters, rowId }: {
+export function CardRow({ title, cards, onOpen, onFocus, children, posters, rowId, link }: {
   title: string; cards?: Card[]; onOpen?: (c: Card) => void; onFocus?: (c: Card) => void; children?: ReactNode
+  link?: string       // the row's title opens this page ("My list" → #/my-list)
   posters?: boolean   // phones: rows of posters
   rowId?: string      // "continue": cards get "Marquer comme vu" / "Retirer"; "new-seasons": "Retirer"
 }) {
   const track = useRef<HTMLDivElement>(null)
   const [edge, setEdge] = useState({ start: true, end: false })
+  // Back from a title page: the row is where it was. Its position is kept in the history entry next to the page's
+  // own scroll (App.tsx useHash), so a page opened anew starts at the left.
+  const memoKey = rowId ?? title
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>()
+  const restored = useRef(false)
   const measure = () => {
     const t = track.current
-    if (t) setEdge({ start: t.scrollLeft < 8, end: t.scrollLeft + t.clientWidth >= t.scrollWidth - 8 })
+    if (!t) return
+    setEdge({ start: t.scrollLeft < 8, end: t.scrollLeft + t.clientWidth >= t.scrollWidth - 8 })
+    if (!restored.current) return
+    clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => {
+      try {
+        const st = (history.state ?? {}) as { rows?: Record<string, number> }
+        history.replaceState({ ...st, rows: { ...(st.rows ?? {}), [memoKey]: Math.round(t.scrollLeft) } }, '')
+      } catch { /* rate-limited */ }
+    }, 150)
   }
+  useLayoutEffect(() => {
+    const t = track.current
+    if (restored.current || !t || !cards?.length && !children) return
+    restored.current = true
+    const left = (history.state as { rows?: Record<string, number> } | null)?.rows?.[memoKey]
+    if (left) t.scrollLeft = left
+  }, [cards?.length, children, memoKey])
+  useEffect(() => () => clearTimeout(saveTimer.current), [])
   useEffect(() => {
     measure()
     window.addEventListener('resize', measure)
@@ -324,7 +373,9 @@ export function CardRow({ title, cards, onOpen, onFocus, children, posters, rowI
   const page = (dir: number) => track.current?.scrollBy({ left: dir * track.current.clientWidth * 0.85, behavior: 'smooth' })
   return (
     <section className={`row ${edge.start ? 'at-start' : ''} ${edge.end ? 'at-end' : ''}`}>
-      {title && <h2 className="row-title">{title}</h2>}
+      {title && (link
+        ? <h2 className="row-title"><a className="row-link" href={'#' + link}>{title}<span className="row-more">{t('See all')}<Icon name="chevronRight" size="1.1em" /></span></a></h2>
+        : <h2 className="row-title">{title}</h2>)}
       <div className="row-wrap">
         <button className="row-arrow left" onClick={() => page(-1)} onWheel={onArrowWheel} aria-label={t('Previous')}><Icon name="chevronLeft" size="100%" /></button>
         <div className="row-track" ref={track} onScroll={measure} onPointerDown={onDown} onPointerMove={onMove}
@@ -443,6 +494,39 @@ export function StorageWidget({ s }: { s: Storage }) {
       <div className="storage-head"><span>{t('Storage')}</span><span style={{ color }}>{t('{n} % used', { n: Math.round(used * 100) })}</span></div>
       <div className="storage-bar"><div style={{ width: `${used * 100}%`, background: color }} /></div>
       <div className="storage-free">{t('{free} free of {total}', { free: gigabytes(s.freeBytes), total: gigabytes(s.totalBytes) })}</div>
+      <ServerLoad />
+    </div>
+  )
+}
+
+const LOAD_WORDS: Record<ServerLoadInfo['level'], [string, string]> = {
+  ok: ['Relaxed', 'var(--green)'], busy: ['Busy', 'var(--amber)'], high: ['Struggling', 'var(--red)'] }
+const loadColor = (x: number) => x >= 0.85 ? 'var(--red)' : x >= 0.6 ? 'var(--amber)' : 'var(--green)'
+
+/** Under the free space: how hard the server works (processor, memory, disks), refreshed every 15 s while the page
+ *  is shown. The word is the worst of the three (api/couchside/load.py). */
+function ServerLoad() {
+  const [l, setL] = useState<ServerLoadInfo | null>(null)
+  useEffect(() => {
+    let alive = true
+    const poll = () => { if (!document.hidden) Api.server().then(x => alive && setL(x)).catch(() => undefined) }
+    poll()
+    const id = setInterval(poll, 15000)
+    return () => { alive = false; clearInterval(id) }
+  }, [])
+  if (!l) return null
+  const [word, color] = LOAD_WORDS[l.level]
+  const bars: [string, number][] = [['Processor', l.cpu], ['Memory', l.ram], ['Disks', l.disk]]
+  return (
+    <div className="sload" title={t('Server load (last few seconds)')}>
+      <div className="storage-head"><span>{t('Server')}</span><span style={{ color }}>{t(word)}</span></div>
+      {bars.map(([name, v]) => (
+        <div key={name} className="sload-row">
+          <span>{t(name)}</span>
+          <span className="sload-bar"><span style={{ width: `${Math.max(2, v * 100)}%`, background: loadColor(v) }} /></span>
+          <span className="sload-val">{Math.round(v * 100)} %</span>
+        </div>
+      ))}
     </div>
   )
 }

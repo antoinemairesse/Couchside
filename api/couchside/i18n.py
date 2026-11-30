@@ -21,6 +21,13 @@ def tn(n: int, one: str, many: str, **kw: object) -> str:
 
 
 FR: dict[str, str] = {
+    "In the same spirit": "Dans le même esprit",
+    "Next in {name}": "La suite : {name}",
+    "Computer": "Ordinateur",
+    "Deleted profile": "Profil supprimé",
+    "Other": "Autre",
+    "Phone": "Téléphone",
+    "TV": "TV",
     " (at {m} min {s} s)": " (à {m} min {s} s)",
     " since {date}": " depuis le {date}",
     " · seen": " · vu",

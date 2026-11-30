@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .i18n import LANG, t
-from . import catalog, frtext, history, imdb, letterboxd, library, movielens, people, quality, reco, requests, store, tmdb, trakt, users
+from . import catalog, frtext, history, imdb, letterboxd, library, movielens, people, quality, reco, requests, store, studios, tmdb, trakt, users
 from . import seasons as seasons_mod
 from .cache import cache
 from .clients import Clients, Upstream
@@ -567,9 +567,13 @@ def genres_fr(item: dict) -> set[str]:
     return {GENRE_FR.get(g, g) for g in (item.get("Genres") or [])}
 
 async def browse(clients: Clients, user: User, media_type: str, sort: str, genre: str | None,
-                 start: int, limit: int, min_rating: float | None = None, lb: str | None = None) -> dict:
+                 start: int, limit: int, min_rating: float | None = None, lb: str | None = None,
+                 uhd: bool = False, settings: Settings | None = None) -> dict:
     idx = await library.index(clients, user)
     entries = [e for e in idx.by_key.values() if e.media_type == media_type]
+    if uhd and settings:       # "4K" filter: the version this profile plays is in 4K
+        ids = await uhd_ids(settings)
+        entries = [e for e in entries if e.pick(user.prefs.lang)[1].get("Id") in ids]
     lbf = letterboxd.films(user) if media_type == "movie" else {}     # Letterboxd has films only
     if lb and letterboxd.allowed(user) and media_type == "movie":
         entries = [e for e in entries if letterboxd.keep(lbf.get(e.tmdb) if e.tmdb else None, lb)]
@@ -594,6 +598,8 @@ async def browse(clients: Clients, user: User, media_type: str, sort: str, genre
         entries.sort(key=lambda e: (item(e).get("SortName") or item(e).get("Name") or "").lower())
     elif sort == "year":
         entries.sort(key=lambda e: item(e).get("ProductionYear") or 0, reverse=True)
+    elif sort == "runtime":    # shortest first (a show: its episodes' length); unknown lengths last
+        entries.sort(key=lambda e: item(e).get("RunTimeTicks") or 10**15)
     else:  # added
         entries.sort(key=lambda e: max(v.get("DateCreated") or "" for v in e.versions.values()), reverse=True)
     # The library's genres plus the usual ones (a genre with nothing on the server still has "À découvrir").
@@ -602,6 +608,28 @@ async def browse(clients: Clients, user: User, media_type: str, sort: str, genre
     page = entries[start : start + limit]
     return {"total": len(entries), "genres": [library.genre_label(g) for g in genres],
             "items": [library.card_from_entry(e, user) for e in page]}
+
+
+def _uhd_ids(db_path: str) -> set[str]:
+    """Jellyfin ids of the films in 4K and of the series with at least one episode in 4K (jellyfin.db, read-only)."""
+    import sqlite3
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = conn.execute("SELECT Id FROM BaseItems WHERE Type LIKE '%.Movie' AND Width >= 3200 "
+                            "UNION SELECT DISTINCT SeriesId FROM BaseItems WHERE Type LIKE '%.Episode' AND Width >= 3200 "
+                            "AND SeriesId IS NOT NULL").fetchall()
+    finally:
+        conn.close()
+    return {r[0].replace("-", "").lower() for r in rows}
+
+
+async def uhd_ids(settings: Settings) -> set[str]:
+    async def load() -> set[str]:
+        return await asyncio.to_thread(_uhd_ids, settings.jellyfin_db)
+    try:
+        return await cache.get(("uhd-ids",), 600, load)
+    except Exception:          # no jellyfin.db mount: the filter keeps nothing rather than failing the page
+        return set()
 
 
 async def _letterboxd_discover(clients: Clients, user: User, idx: Index, lb: str, page: int, genre_id: int | None,
@@ -700,6 +728,7 @@ async def details(clients: Clients, settings: Settings, user: User, media_type: 
             out["letterboxd"] = letterboxd.info(letterboxd.films(user).get(tmdb_id))
     else:
         out["creators"] = [c["name"] for c in d.get("createdBy") or [] if c.get("name")][:3]
+    out["studios"] = studios.for_details(d, media_type)       # "Studio Ghibli", "HBO" (search link on the page)
     info = d.get("mediaInfo") or {}
     dl = None
     if card["status"] != "available" and library.requested_for(user, media_type, tmdb_id, info):
@@ -797,6 +826,27 @@ async def _trailer(clients: Clients, media_type: str, tmdb_id: int, d: dict, lan
         if found:
             return found
     return None
+
+
+async def after(clients: Clients, user: User, media_type: str, tmdb_id: int) -> dict:
+    """"Continue with…" at the end of a movie or of a show's last episode: the next movie of its collection when it is
+    on the server, else the first title like it that is on the server and not watched yet. Never started by itself."""
+    key = f"{media_type}:{tmdb_id}"
+    if media_type == "movie":
+        try:
+            d = await tmdb.details(clients, "movie", tmdb_id)
+            from . import sagas
+            saga = await sagas.for_detail(clients, user, d, key)
+        except Upstream:
+            saga = None
+        if saga and saga.get("index"):
+            nxt = next((c for c in saga["parts"][saga["index"]:] if c.get("status") == "available" and not c.get("played")), None)
+            if nxt:
+                return {"card": nxt, "reason": t("Next in {name}", name=saga["name"])}
+    for c in await similar(clients, user, media_type, tmdb_id):
+        if c.get("status") == "available" and not c.get("played") and c.get("key") != key:
+            return {"card": c, "reason": t("In the same spirit")}
+    return {"card": None}
 
 
 async def similar(clients: Clients, user: User, media_type: str, tmdb_id: int) -> list[dict]:
@@ -1067,13 +1117,20 @@ async def search(clients: Clients, user: User, query: str, page: int = 1) -> dic
     request: the rest of the ranked list, then Seerr's next pages (the app drops the ones it already shows)."""
     idx = await library.index(clients, user)
     q = catalog.norm(query)
-    lib_res, tmdb_first = await _gather(
+    lib_res, tmdb_first, studio_res = await _gather(
         clients.jf_get(user.token, "/Items", userId=user.id, searchTerm=query, recursive="true",
                        includeItemTypes="Movie,Series", limit=60, fields="ProviderIds") if page == 1 else _none(),
         tmdb.search_raw(clients, query, 1),
+        studios.scored(clients, query),        # "ghibli", "disney", "netflix" -> their films and series
     )
+    studio_found, studio_names, by_studio = studio_res or (None, [], {})
     tmdb_all, tmdb_pages = tmdb_first or ([], 1)
     tmdb_res = tmdb.titles_only(tmdb_all)
+    # A company that is not a listed studio and merely has the query as its name ("dune" -> the company "Dùne"):
+    # only when no title is called that ("tokuma shoten", from a title page's link).
+    if studio_found and not studio_found.get("listed") and any(
+            catalog.match_level(catalog.names_of(r), q) >= 2 for r in tmdb_res):
+        studio_found, studio_names, by_studio = None, [], {}
 
     # To request: the popular-titles index, Seerr's full-text results and the named people's titles, ranked.
     pool: dict[str, tuple[float, dict]] = {}
@@ -1086,7 +1143,7 @@ async def search(clients: Clients, user: User, query: str, page: int = 1) -> dic
         pool[key] = (max(score, prev[0]) if prev else score, r)   # Seerr's copy knows if it was requested
     best_title = max((score for score, _ in pool.values()), default=0.0)
     people_found, by_person = await people.titles(clients, tmdb_all, query, best_title)
-    for key, (score, c) in by_person.items():
+    for key, (score, c) in (by_person | by_studio).items():
         prev = pool.get(key)
         pool[key] = (max(score, prev[0]), prev[1]) if prev else (score, c)
     ranked = [r for key, (_, r) in sorted(pool.items(), key=lambda kv: kv[1][0], reverse=True)
@@ -1115,14 +1172,26 @@ async def search(clients: Clients, user: User, query: str, page: int = 1) -> dic
         level = catalog.match_level(_entry_names(entry), q)
         if level >= 2 or (level == 1 and len(q) >= 4):
             lib_scores[entry.key] = (catalog.popularity(entry.key) or 1.0) + catalog.MATCH_BONUS[level]
-    for key, (score, _) in by_person.items():
+    for key, (score, _) in (by_person | by_studio).items():
         if key in idx.by_key:
             lib_scores[key] = max(score, lib_scores.get(key, score))
+    # The studio's titles on the server beyond its best-known ones: Jellyfin's "Studios" (TMDB's company names).
+    if studio_found and studio_names:
+        try:
+            more = await clients.jf_get(user.token, "/Items", userId=user.id, studios="|".join(studio_names), recursive="true",
+                                        includeItemTypes="Movie,Series", limit=200, fields="ProviderIds")
+        except Upstream:
+            more = None
+        for item in (more or {}).get("Items", []):
+            entry = idx.by_jf.get(item["Id"])
+            if entry and entry.key not in lib_scores:
+                lib_scores[entry.key] = (catalog.popularity(entry.key) or 1.0) + studios.BONUS_UNLISTED
     in_library = [library.card_from_entry(idx.by_key[k], user)
-                  for k in sorted(lib_scores, key=lib_scores.get, reverse=True)[:60]]
+                  for k in sorted(lib_scores, key=lib_scores.get, reverse=True)[:200 if studio_found else 60]]
 
     requestable = [await _requestable_card(clients, r, idx, user) for r in ranked[:PAGE_SIZE]]
     return {"library": in_library, "requestable": requestable, "page": 1, "people": people_found,
+            "studios": [{"name": studio_found["name"]}] if studio_found else [],
             "hasMore": tmdb_pages > 1 or len(ranked) > PAGE_SIZE}
 
 

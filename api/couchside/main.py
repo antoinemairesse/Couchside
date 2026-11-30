@@ -9,14 +9,14 @@ import re
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import accounts, catalog, config, setup, extras, features, imdb, letterboxd, library, movielens, trakt, notify, party, quality, requests, seasons, store, subtitles, users
+from . import accounts, catalog, config, setup, extras, features, imdb, letterboxd, library, movielens, trakt, notify, party, load, quality, requests, seasons, stats, store, subtitles, tmdb, users
 from .clients import Clients, Upstream
 from .i18n import t
 
@@ -232,7 +232,8 @@ async def me(user: users.User = Depends(current_user)) -> dict:
         "langs": user.langs, "hasSeerr": user.seerr_id is not None, "canSubtitles": user.can_subtitles,
         "prefs": {"lang": user.prefs.lang, "langOnly": user.lang_only, "voSubtitles": user.prefs.vo_subtitles,
                   "metaLang": users.meta_lang(user), "uiLang": users.ui_lang(user),
-                  "avatar": users.avatar(user), "subSize": users.sub_size(user), "subBackground": user.prefs.sub_bg == "1"},
+                  "avatar": users.avatar(user), "subSize": users.sub_size(user), "subBackground": user.prefs.sub_bg == "1",
+                  "skipIntro": user.prefs.skip_intro == "1"},
         "avatar": users.avatar(user),
         "libraries": [{"id": lib.id, "name": lib.name, "kind": lib.kind, "lang": lib.lang} for lib in user.libraries],
     }
@@ -247,6 +248,7 @@ class PrefsIn(BaseModel):
     avatar: str | None = Field(None, pattern=r"^[0-9]{1,3}$")
     subSize: Literal["small", "normal", "large"] | None = None
     subBackground: bool | None = None
+    skipIntro: bool | None = None                      # intros / recaps skipped by themselves; absent: unchanged
 
 
 @app.put("/api/me/prefs")
@@ -260,7 +262,8 @@ async def put_prefs(body: PrefsIn, user: users.User = Depends(current_user)) -> 
                                          body.subSize if body.subSize is not None else old.sub_size,
                                          ("1" if body.subBackground else "0") if body.subBackground is not None else old.sub_bg,
                                          ("1" if body.langOnly else "") if body.langOnly is not None else old.lang_only,
-                                         body.uiLang if body.uiLang is not None else old.ui_lang))
+                                         body.uiLang if body.uiLang is not None else old.ui_lang,
+                                         ("1" if body.skipIntro else "") if body.skipIntro is not None else old.skip_intro))
     # Titles, synopses and rows are built with these: start this person's pages afresh.
     from .cache import cache
     cache.invalidate(lambda k: isinstance(k, tuple) and (user.token in k or user.id in k))
@@ -279,15 +282,23 @@ async def storage() -> dict:
     return features.storage(settings)
 
 
+@app.get("/api/server")
+async def server_load(user: users.User = Depends(current_user)) -> dict:
+    """Processor, memory and disks of the server, next to the free space (load.py)."""
+    return await load.now()
+
+
 LbFilter = Literal["5", "4.5", "4", "liked", "watched", "unwatched", "watchlist"]     # letterboxd.FILTERS
 
 
 @app.get("/api/library/{media_type}")
-async def browse(media_type: Literal["movie", "tv"], sort: Literal["added", "title", "year", "rating", "lb"] = "added",
+async def browse(media_type: Literal["movie", "tv"], sort: Literal["added", "title", "year", "rating", "runtime", "lb"] = "added",
                  genre: str | None = None, start: int = 0, limit: int = 60, minRating: float | None = None,
-                 lb: LbFilter | None = None, user: users.User = Depends(current_user)) -> dict:
+                 lb: LbFilter | None = None, quality: Literal["4k"] | None = None,
+                 user: users.User = Depends(current_user)) -> dict:
     return await features.browse(clients(), user, media_type, sort, genre, max(start, 0), min(max(limit, 1), 200),
-                                 minRating if minRating and 0 < minRating <= 10 else None, lb)
+                                 minRating if minRating and 0 < minRating <= 10 else None, lb,
+                                 uhd=quality == "4k", settings=settings)
 
 
 @app.get("/api/discover/{media_type}")
@@ -338,6 +349,23 @@ async def letterboxd_forget(user: users.User = Depends(current_user)) -> dict:
 @app.get("/api/item/{media_type}/{tmdb_id}")
 async def item(media_type: Literal["movie", "tv"], tmdb_id: int, user: users.User = Depends(current_user)) -> dict:
     return await features.details(clients(), settings, user, media_type, tmdb_id)
+
+
+@app.get("/api/item/{media_type}/{tmdb_id}/after")
+async def item_after(media_type: Literal["movie", "tv"], tmdb_id: int, user: users.User = Depends(current_user)) -> dict:
+    """"Continue with…": what to watch next at the end (features.after)."""
+    return await features.after(clients(), user, media_type, tmdb_id)
+
+
+@app.get("/api/item/{media_type}/{tmdb_id}/trailer")
+async def item_trailer(media_type: Literal["movie", "tv"], tmdb_id: int, user: users.User = Depends(current_user)) -> dict:
+    """The YouTube trailer of a title, for the web's hover preview (silent, computers only)."""
+    try:
+        d = await tmdb.details(clients(), media_type, tmdb_id)
+    except Upstream:
+        return {"key": None}
+    t = await features._trailer(clients(), media_type, tmdb_id, d, user.prefs.lang)
+    return {"key": (t or {}).get("key")}
 
 
 @app.get("/api/item/{media_type}/{tmdb_id}/similar")
@@ -393,6 +421,23 @@ async def refresh(user: users.User = Depends(current_user)) -> dict:
 
 
 # ---------- requests ----------
+
+# ---------- viewing statistics ("My stats"; the admin sees every profile) ----------
+
+@app.get("/api/stats")
+async def my_stats(period: Literal["30", "365", "all"] = "365", user_id: str | None = Query(None, alias="user"),
+                   user: users.User = Depends(current_user)) -> dict:
+    uid = (user_id or user.id).replace("-", "").lower()
+    if uid != user.id:
+        extras.require_admin(user)
+    return await stats.for_user(clients(), settings, user, uid, period)
+
+
+@app.get("/api/admin/stats")
+async def admin_stats(period: Literal["30", "365", "all"] = "365", user: users.User = Depends(current_user)) -> dict:
+    extras.require_admin(user)
+    return await stats.overview(clients(), settings, user, period)
+
 
 @app.get("/api/mylist")
 async def mylist(user: users.User = Depends(current_user)) -> list[dict]:

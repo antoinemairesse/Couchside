@@ -105,15 +105,19 @@ export function DetailPage({ itemKey, season }: { itemKey: string; season: strin
           {d.trailer && <Button kind="secondary" icon="trailer" onClick={() => setTrailer(true)}>{t('Trailer')}</Button>}
         </div>
         {toast && <div className="toast">{toast}</div>}
-        {(d.genres.length > 0 || d.cast.length > 0 || !!d.directors?.length || !!d.creators?.length || quality.length > 0) && (
+        {(d.genres.length > 0 || d.cast.length > 0 || !!d.directors?.length || !!d.creators?.length || !!d.studios?.length || quality.length > 0) && (
           <div className="detail-facts">
             {!!d.directors?.length && <p><span>{t('Director: ')}</span>{d.directors.join(', ')}</p>}
             {!!d.creators?.length && <p><span>{t('Created by: ')}</span>{d.creators.join(', ')}</p>}
+            {!!d.studios?.length && <p><span>{d.mediaType === 'tv' ? t('Network and studio: ') : t('Studio: ')}</span>{d.studios.map((s, i) => (
+              <span key={s}>{i > 0 && ', '}<a className="studio-link" href={'#/search?q=' + encodeURIComponent(s)}>{s}</a></span>))}</p>}
             {d.cast.length > 0 && <p><span>{t('Cast: ')}</span>{d.cast.slice(0, 6).map(c => c.name).join(', ')}</p>}
             {d.genres.length > 0 && <p><span>{t('Genres: ')}</span>{d.genres.slice(0, 4).join(', ')}</p>}
             {quality.map(q => <QualityLines key={q.lang} q={q} many={quality.length > 1} />)}
           </div>
         )}
+        {/* Cast before the episodes: after a long list of episodes nobody saw it. */}
+        {d.cast.some(c => c.photo) && <CastRow cast={d.cast} />}
         {d.mediaType === 'tv' && d.seasons.length > 0 &&
           <Seasons d={d} initial={season ? Number(season) : nu?.season} onRequest={setDialog} />}
         {d.saga && <section className="saga-row">
@@ -127,6 +131,27 @@ export function DetailPage({ itemKey, season }: { itemKey: string; season: strin
       {dialog && <RequestDialog d={d} preselected={dialog} onCancel={() => setDialog(null)}
         onDone={msg => { setDialog(null); setToast(msg); setReload(r => r + 1) }} />}
     </div>
+  )
+}
+
+/** "Cast": the actors with their photo and role; one opens the search of their movies and shows (the search knows
+ *  actors, people.py). */
+function CastRow({ cast }: { cast: Details['cast'] }) {
+  return (
+    <section className="cast">
+      <h2 className="section-title">{t('Cast')}</h2>
+      <div className="cast-track">
+        {cast.map(c => (
+          <a key={c.name + (c.character ?? '')} className="cast-person" href={'#/search?q=' + encodeURIComponent(c.name)}
+            title={t('Movies and shows with {name}', { name: c.name })}>
+            <span className="cast-photo">{c.photo ? <img src={c.photo} alt="" loading="lazy" />
+              : <span>{c.name.split(/\s+/).map(w => w[0]).slice(0, 2).join('')}</span>}</span>
+            <span className="cast-name">{c.name}</span>
+            {c.character && <span className="cast-role">{c.character}</span>}
+          </a>
+        ))}
+      </div>
+    </section>
   )
 }
 

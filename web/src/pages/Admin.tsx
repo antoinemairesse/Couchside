@@ -6,18 +6,19 @@ import type { Account, AdminRequest, Issue, LiveSession, PartySummary, StorageIt
 import { Avatar, Button, Chip, ErrorBox, LangTag, Loading, Progress, StorageWidget } from '../components/ui'
 import { Icon } from '../components/icons'
 import { go } from '../router'
+import { StatsOverviewPane } from './Stats'
 import { clock } from '../labels'
 import { ago } from './News'
 import { decimal, getLang, t } from '../i18n'
 
 const kindLabel = (k: string) => ({ video: t('Picture'), audio: t('Sound'), subtitles: t('Subtitles'), other: t('Other') } as Record<string, string>)[k] ?? k
 
-type Tab = 'live' | 'issues' | 'requests' | 'storage' | 'accounts'
+type Tab = 'live' | 'issues' | 'requests' | 'storage' | 'accounts' | 'stats'
 
 export function AdminPage() {
-  const [tab, setTab] = useState<Tab>('live')
+  const [tab, setTab] = useState<Tab>(() => new URLSearchParams(location.hash.split('?')[1] ?? '').get('tab') === 'stats' ? 'stats' : 'live')
   const tabs: [Tab, string][] = [['live', t('Live')], ['issues', t('Reported problems')], ['requests', t('Everyone’s requests')],
-    ['storage', t('Storage')], ['accounts', t('Accounts')]]
+    ['storage', t('Storage')], ['accounts', t('Accounts')], ['stats', t('Stats')]]
   return (
     <div className="page admin">
       <h1 className="page-title">{t('Administration')}</h1>
@@ -30,6 +31,7 @@ export function AdminPage() {
       {tab === 'requests' && <Requests />}
       {tab === 'storage' && <StoragePane />}
       {tab === 'accounts' && <AccountsPane />}
+      {tab === 'stats' && <StatsOverviewPane />}
     </div>
   )
 }

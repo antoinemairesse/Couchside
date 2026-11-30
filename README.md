@@ -17,7 +17,14 @@ everything there: what is on the server, ready to play, and what is not yet, rea
   recommendations from your own history, popular and trending titles, recently added.
 - **Request from the same page** — titles not on the server have a *Request* button (through Seerr, with its
   approval rules); requests show live download progress.
-- **A real player in the browser** — audio and subtitle tracks, skip intro / recap (Intro Skipper), next episode,
+- **Search by studio or channel** — "Ghibli", "Pixar", "Disney", "Netflix", "HBO" list their movies and shows; title pages
+  say who made them (a link to that search).
+- **My list** — its own page with filters (movies / shows, genre, on the server or to request, watched or not, sort).
+- **Viewing stats** — hours watched, favourite genres, most watched shows and movies, which day / time / screen, what
+  each profile's requests weigh on disk; the admin sees every profile. Needs Jellyfin's *Playback Reporting* plugin
+  and the `jellyfin.db` mount below.
+- **A real player in the browser** — audio and subtitle tracks, skip intro / recap (Intro Skipper), next episode (never
+  started by itself: falling asleep does not run the whole season),
   trickplay thumbnails, playback speed. HEVC / 4K files are played **as they are** when the browser's graphics chip
   decodes them (no conversion on the server); otherwise converted to 1080p.
 - **More subtitles** — search, download and re-time subtitles from the player (Bazarr or Jellyfin's OpenSubtitles).
@@ -88,7 +95,7 @@ Prefer files? Every setting can come from the environment instead — see [`.env
 | Mount | Gives |
 |---|---|
 | your media folder, read-only, **at the same path as in Jellyfin** | free disk space; "More subtitles" sees new files at once |
-| Jellyfin's `data` folder (with `jellyfin.db`), read-only, at `/jellyfin-data` | the full watch history, series deleted from the server included |
+| Jellyfin's `data` folder (with `jellyfin.db`), read-only, at `/jellyfin-data` | the full watch history, series deleted from the server included; viewing stats (with the *Playback Reporting* plugin's `playback_reporting.db`) |
 
 ## Development
 

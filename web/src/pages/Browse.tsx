@@ -9,7 +9,7 @@ import { t, tn } from '../i18n'
 
 // Functions, not constants: the labels follow the interface language.
 const sortChoices = () => [{ value: 'added', label: t('Recently added') }, { value: 'rating', label: t('Top rated') },
-  { value: 'year', label: t('Newest') }, { value: 'title', label: t('A to Z') }]
+  { value: 'year', label: t('Newest') }, { value: 'title', label: t('A to Z') }, { value: 'runtime', label: t('Shortest') }]
 const ratingFilters = (): { value: number | null; label: string }[] => [{ value: null, label: t('All ratings') },
   ...[6, 7, 8, 9].map(n => ({ value: n, label: t('{n} and up', { n }) }))]
 // Movies, for the profiles linked to Letterboxd (the API's letterboxd.FILTERS).
@@ -22,7 +22,7 @@ const lbShort = (k: string) => ({ '5': '★★★★★', '4.5': t('★★★★
 
 /** What Films / Séries showed, so coming back from a title page shows the same filters and list at once (the TV keeps
  *  the same in TabMemory). Forgotten when the profile changes. */
-type BrowseMemory = { sort: string; genre: string | null; minRating: number | null; lb: string | null; page: LibraryPage | null; genres: string[]
+type BrowseMemory = { sort: string; genre: string | null; minRating: number | null; lb: string | null; quality: string | null; page: LibraryPage | null; genres: string[]
   discover: Card[]; next: number; more: boolean }
 const memory: Record<string, BrowseMemory> = {}
 let memoryOwner: string | undefined
@@ -34,12 +34,13 @@ export function BrowsePage({ type }: { type: 'movie' | 'tv' }) {
   const [genre, setGenre] = useState<string | null>(mem?.genre ?? null)
   const [minRating, setMinRating] = useState<number | null>(mem?.minRating ?? null)
   const [lb, setLb] = useState<string | null>(mem?.lb ?? null)
+  const [quality, setQuality] = useState<string | null>(mem?.quality ?? null)     // "4K": only what plays in 4K
   const lbOn = type === 'movie' && !!session.me?.letterboxd      // Letterboxd has films only
   const sorts = lbOn ? [...sortChoices(), { value: 'lb', label: t('My Letterboxd rating') }] : sortChoices()
   const [page, setPage] = useState<LibraryPage | null>(mem?.page ?? null)
   const [genres, setGenres] = useState<string[]>(mem?.genres ?? [])
   const first = useRef(!!mem?.page)
-  useEffect(() => { memory[type] = { ...(memory[type] ?? { discover: [], next: 1, more: true }), sort, genre, minRating, lb, page, genres } }, [type, sort, genre, minRating, lb, page, genres])
+  useEffect(() => { memory[type] = { ...(memory[type] ?? { discover: [], next: 1, more: true }), sort, genre, minRating, lb, quality, page, genres } }, [type, sort, genre, minRating, lb, quality, page, genres])
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
 
@@ -48,19 +49,19 @@ export function BrowsePage({ type }: { type: 'movie' | 'tv' }) {
     let alive = true
     ;(async () => {
       try {
-        let p = await Api.library(type, sort, genre, 0, 200, minRating, lb)
+        let p = await Api.library(type, sort, genre, 0, 200, minRating, lb, quality)
         while (p.items.length < p.total && p.items.length < 1000) {
-          const more = await Api.library(type, sort, genre, p.items.length, 200, minRating, lb)
+          const more = await Api.library(type, sort, genre, p.items.length, 200, minRating, lb, quality)
           if (!more.items.length) break
           p = { ...p, items: [...p.items, ...more.items] }
         }
         if (!alive) return
         setPage(p); setError(null)
-        if (!genre && !minRating && !lb) setGenres(p.genres)
+        if (!genre && !minRating && !lb && !quality) setGenres(p.genres)
       } catch (e) { if (alive) setError(friendly(e)) }
     })()
     return () => { alive = false }
-  }, [type, sort, genre, minRating, lb, attempt])
+  }, [type, sort, genre, minRating, lb, quality, attempt])
 
   return (
     <div className="page browse">
@@ -74,10 +75,12 @@ export function BrowsePage({ type }: { type: 'movie' | 'tv' }) {
             value={sort} options={sorts} onChange={setSort} />
           <FilterMenu title={t('Rating')} label={minRating ? t('Rating: {n} and up', { n: minRating }) : t('All ratings')} active={!!minRating}
             value={minRating} options={ratingFilters()} onChange={setMinRating} />
+          <FilterMenu title={t('Quality')} label={quality ? '4K' : t('All qualities')} active={!!quality} value={quality}
+            options={[{ value: null as string | null, label: t('All qualities') }, { value: '4k' as string | null, label: '4K' }]} onChange={setQuality} />
           {lbOn && <FilterMenu title="Letterboxd" label={lb ? `Letterboxd : ${lbShort(lb)}` : 'Letterboxd'} active={!!lb}
             value={lb} options={lbFilters()} onChange={setLb} />}
-          {(genre || minRating || lb || sort !== 'added') && (
-            <button className="freset" onClick={() => { setGenre(null); setMinRating(null); setLb(null); setSort('added') }}>
+          {(genre || minRating || lb || quality || sort !== 'added') && (
+            <button className="freset" onClick={() => { setGenre(null); setMinRating(null); setLb(null); setQuality(null); setSort('added') }}>
               <Icon name="close" size="1.1em" />{t('Clear')}
             </button>
           )}
@@ -90,7 +93,8 @@ export function BrowsePage({ type }: { type: 'movie' | 'tv' }) {
           {page.items.map(c => <PosterCard key={c.key} card={c} onOpen={openCard} />)}
         </div>
       )}
-      {page && <Discover key={`${type}-${genre ?? ''}-${minRating ?? ''}-${lb ?? ''}`} type={type} genre={genre} minRating={minRating} lb={lbOn ? lb : null} />}
+      {/* "To discover" lists titles to request: nothing to do with the server's 4K files. */}
+      {page && !quality && <Discover key={`${type}-${genre ?? ''}-${minRating ?? ''}-${lb ?? ''}`} type={type} genre={genre} minRating={minRating} lb={lbOn ? lb : null} />}
     </div>
   )
 }
@@ -209,7 +213,7 @@ export function SearchPage({ q }: { q: string }) {
       <div className="search-bar">
         <label className="field search-field">
           <Icon name="search" size="1.2em" />
-          <input ref={input} value={text} onChange={e => setText(e.target.value)} placeholder={t('Title, actor, director…')}
+          <input ref={input} value={text} onChange={e => setText(e.target.value)} placeholder={t('Title, actor, director, studio…')}
             enterKeyHint="search" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
         </label>
         {busy && <span className="search-busy">{t('Searching…')}</span>}
@@ -217,6 +221,10 @@ export function SearchPage({ q }: { q: string }) {
       {error && <p className="search-hint" style={{ color: 'var(--red)' }}>{error}</p>}
       {result ? (
         <div className="search-results">
+          {!!result.studios?.length && (
+            <p className="search-people">{t('Titles from:')}
+              {result.studios.map(s => <span key={s.name} className="search-person"><Icon name="movie" size="1.2em" />{s.name}</span>)}
+            </p>)}
           {!!result.people?.length && (
             <p className="search-people">{t('Titles with:')}
               {result.people.map(p => (
@@ -236,7 +244,7 @@ export function SearchPage({ q }: { q: string }) {
           <div ref={sentinel} className="discover-more">{more ? (loadingMore ? t('Loading…') : '') : ''}</div>
         </div>
       ) : !text.trim() ? (
-        <p className="search-hint">{t('A title, or the name of an actor or a director. What is not on the server can be requested from its page.')}</p>
+        <p className="search-hint">{t('A title, an actor, a director or a studio (Ghibli, Disney…). What is not on the server can be requested from its page.')}</p>
       ) : busy ? null : text.trim().length < 2 ? null : <Loading text={t('Searching…')} />}
     </div>
   )

@@ -103,6 +103,7 @@ export interface Details extends Omit<Card, 'genres' | 'saga'> {
   saga?: Saga | null
   directors?: string[]      // films
   creators?: string[]       // series
+  studios?: string[]        // "Studio Ghibli", "HBO": each one links to the search
   letterboxd?: LetterboxdFilm | null   // profiles linked to Letterboxd: what they logged there
   myRating?: -1 | 1 | 2 | null
   seenElsewhere?: boolean
@@ -177,6 +178,7 @@ export interface LetterboxdFilm { rating: number | null; liked: boolean; watched
 export interface Prefs {
   lang: string; langOnly?: boolean; voSubtitles: string; metaLang?: string; avatar?: string
   subSize?: 'small' | 'normal' | 'large'; subBackground?: boolean; uiLang?: 'en' | 'fr'
+  skipIntro?: boolean       // intros and recaps skipped by themselves
 }
 
 export interface News {
@@ -220,7 +222,8 @@ export interface CalendarEntry {
 export interface LibraryPage { total: number; genres: string[]; items: Card[] }
 export interface SearchPerson { id: number; name: string; photo?: string }
 // people: the actors / directors the query names (their titles are mixed into library and requestable)
-export interface SearchResult { library: Card[]; requestable: Card[]; page?: number; hasMore?: boolean; people?: SearchPerson[] }
+export interface SearchResult { library: Card[]; requestable: Card[]; page?: number; hasMore?: boolean; people?: SearchPerson[]
+  studios?: { name: string }[] }   // the studio / channel the query names ("ghibli", "netflix")
 
 export interface PartyState {
   playing: boolean; position: number; serverNow: number; by?: string | null
@@ -240,3 +243,28 @@ export interface PartySummary {
   code: string; title?: string; episode?: string | null; host: string; image?: string | null; playing: boolean
   positionMs: number; runtimeMs: number; members: { name: string; host: boolean; online: boolean }[]
 }
+
+// Viewing statistics (api/couchside/stats.py). available: false without Jellyfin's Playback Reporting plugin.
+export type StatsPeriod = '30' | '365' | 'all'
+export interface StatsTitle { key?: string | null; title: string; poster?: string | null; mediaType: 'movie' | 'tv'; hours: number; episodes?: number }
+export interface Stats {
+  period: StatsPeriod; since: string | null; available: boolean
+  totals: { hours: number; sessions: number; movies: number; episodes: number; series: number; days: number }
+  byDay: { date: string; hours: number }[]
+  weekdays: number[]                  // hours, Monday first
+  hours: number[]
+  genres: { name: string; hours: number }[]
+  apps: { name: string; hours: number }[]
+  topSeries: StatsTitle[]; topMovies: StatsTitle[]
+  bestDay: { date: string; hours: number } | null
+  requests: { count: number; available: number; gigabytes: number }
+}
+export interface StatsUser { id: string; name: string; hours: number; movies: number; episodes: number; topGenre: string | null
+  lastPlayed: string | null; requests: number; gigabytes: number }
+export interface StatsOverview { period: StatsPeriod; since: string | null; users: StatsUser[]; totalHours: number; available: boolean }
+
+/** /api/server: how hard the server works, 0..1 each (api/couchside/load.py). */
+export interface ServerLoadInfo { cpu: number; ram: number; disk: number; load: number; cores: number; level: 'ok' | 'busy' | 'high' }
+
+/** "Continue with…": what to watch next at the end of a movie / show, never started by itself. */
+export interface AfterPick { card: Card | null; reason?: string }

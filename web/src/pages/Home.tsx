@@ -129,7 +129,8 @@ export function HomePage() {
     <div className="home">
       {phone ? <PhoneHero hero={hero} /> : <Billboard hero={hero} home={home} />}
       <div className="home-rows">
-        {home.rows.map(r => <CardRow key={r.id} title={r.title} cards={r.items} onOpen={openCard} posters={phone} rowId={r.id} />)}
+        {home.rows.map(r => <CardRow key={r.id} title={r.title} cards={r.items} onOpen={openCard} posters={phone} rowId={r.id}
+          link={r.id === 'my-list' ? '/my-list' : undefined} />)}
         {home.partial && [0, 1].map(i => <RowSkeleton key={`more-${i}`} posters={phone} />)}
         {phone && <div className="home-storage"><StorageWidget s={home.storage} /></div>}
       </div>

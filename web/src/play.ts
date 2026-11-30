@@ -36,12 +36,13 @@ export function leaveImmersive() {
 export const openCard = (c: Card) => go('/title/' + c.key + (c.season ? `?s=${c.season}` : ''))
 
 /** Play what a card points to: the resume point / next episode, as the detail page's main button would. */
-export async function playCard(c: Card) {
+export async function playCard(c: Card, replace = false) {     // replace: from the player (Back leaves it)
   enterImmersive()
+  const to = (path: string) => (replace ? location.replace('#' + path) : go(path))
   try {
     const d = await Api.details(c.key)
-    if (d.playback) go(playPath(d.playback.itemId, d.playback, d.positionTicks ?? 0, d.title, d.key))
-    else if (d.nextUp) go(playPath(d.nextUp.jellyfinId, d.playbackLangs, d.nextUp.resume ? d.nextUp.positionTicks : 0, d.title, d.key))
+    if (d.playback) to(playPath(d.playback.itemId, d.playback, d.positionTicks ?? 0, d.title, d.key))
+    else if (d.nextUp) to(playPath(d.nextUp.jellyfinId, d.playbackLangs, d.nextUp.resume ? d.nextUp.positionTicks : 0, d.title, d.key))
     else { leaveImmersive(); openCard(c) }
   } catch (e) { leaveImmersive(); alert(friendly(e)) }
 }

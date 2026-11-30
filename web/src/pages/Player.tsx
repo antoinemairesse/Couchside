@@ -9,9 +9,9 @@ import { go } from '../router'
 import { Icon, Seek10, type IconName } from '../components/icons'
 import { audioLabel, clock, runtimeLabel, textLabel } from '../labels'
 import { Chip, Progress, TitleLogo } from '../components/ui'
-import { isPhone, leaveImmersive, loadHls } from '../play'
+import { isPhone, leaveImmersive, loadHls, playCard } from '../play'
 import { useMedia } from '../hooks'
-import type { Episode, SubtitleSearch } from '../types'
+import type { AfterPick, Episode, SubtitleSearch } from '../types'
 import { decimal, locale, t } from '../i18n'
 
 const TICKS = 10_000 // per millisecond
@@ -153,7 +153,6 @@ async function keepsPicture(url: string) {
 }
 export const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5]
 export const speedLabel = (s: number) => (s === 1 ? t('1x (normal)') : `${decimal(s, s % 0.5 ? 2 : 1).replace(/[.,]0$/, '')}x`)
-const CREDITS_COUNTDOWN = 10   // seconds before "Next episode" starts by itself during the credits
 
 const store = {
   get: (k: string) => { try { return localStorage.getItem(k) } catch { return null } },
@@ -497,7 +496,6 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
   const [seasons, setSeasons] = useState<{ number: number; name: string }[]>([])
   const [ended, setEnded] = useState(false)
   const [creditsDismissed, setCreditsDismissed] = useState(false)
-  const creditsElapsed = useRef(0)      // ms of the "Next episode" fill already played (it pauses with the video)
   const [scrubbing, setScrubbing] = useState(false)
   const playSession = useRef<string | undefined>()
   const hideTimer = useRef<ReturnType<typeof setTimeout>>()
@@ -762,17 +760,18 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
     return () => clearTimeout(hideTimer.current)
   }, [paused, busy, controls, activity])
   useEffect(() => {
-    if (!paused || busy || !info || scrubbing) { setIdlePause(false); return }
+    if (!paused || ended || busy || !info || scrubbing) { setIdlePause(false); return }
     const t = setTimeout(() => setIdlePause(true), 10000)   // after ~10 s of pause
     return () => clearTimeout(t)
-  }, [paused, busy, info, activity, scrubbing])
+  }, [paused, ended, busy, info, activity, scrubbing])
 
   const posTicks = pos * TICKS
   const skippable = segments.find(s => (s.Type === 'Intro' || s.Type === 'Recap') && posTicks >= s.StartTicks && posTicks < s.EndTicks - 10_000_000)
   const outro = segments.find(s => s.Type === 'Outro' && s.StartTicks > 0)
   // The credits: Intro Skipper's "Outro" segment, else the last 25 s. Same rule as the TV.
   const inCredits = dur > 0 && ((outro && posTicks >= outro.StartTicks) || (!outro && dur - pos < 25000))
-  const postPlay = !!next && (inCredits || ended) && !creditsDismissed
+  // The next episode never starts by itself (someone may have fallen asleep): at the end the button waits.
+  const postPlay = !!next && ((inCredits && !creditsDismissed) || ended)
 
   const seek = (ms: number) => {
     const v = video.current
@@ -804,23 +803,33 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
     return () => clearTimeout(t)
   }, [flash])
 
-  // Credits: "Next episode" fills up for 10 s while the video plays, then starts the next episode. The fill is a CSS
-  // animation (smooth, the browser draws it alone) paused with the video; this timer keeps the same time.
-  useEffect(() => { if (!postPlay) creditsElapsed.current = 0 }, [postPlay])
+  // "Skip automatically" (Settings): the button shows for a second and a half, then the intro / recap is skipped.
+  // Once per segment: going back into it on purpose lets it play.
+  const autoSkipped = useRef(new Set<number>())
+  const autoSkip = !!session.me?.prefs?.skipIntro
+  useEffect(() => {
+    if (!autoSkip || !skippable || paused || autoSkipped.current.has(skippable.StartTicks)) return
+    const seg = skippable
+    const id = setTimeout(() => { autoSkipped.current.add(seg.StartTicks); seek(seg.EndTicks / TICKS) }, 1500)
+    return () => clearTimeout(id)
+  }, [autoSkip, skippable?.StartTicks, paused])   // eslint-disable-line react-hooks/exhaustive-deps
+
   const held = !!sheet || !!pop        // a panel is open over the player: nothing goes on by itself
+  // "Continue with…": at the end of a movie or of a show's last episode, the next movie of its collection or a title
+  // like it that is on the server — shown, never started by itself. Asked for during the credits.
+  const [afterPick, setAfterPick] = useState<AfterPick | null>(null)
+  const nearEnd = inCredits || ended || (dur > 0 && dur - pos < 120000)
   useEffect(() => {
-    if (!postPlay || (paused && !ended) || held) return
-    const start = performance.now()
-    const t = setTimeout(playNext, Math.max(0, CREDITS_COUNTDOWN * 1000 - creditsElapsed.current))
-    return () => { clearTimeout(t); creditsElapsed.current += performance.now() - start }
-  }, [postPlay, paused, ended, held])   // eslint-disable-line react-hooks/exhaustive-deps
-  // The end with no next episode (a film, a season finale): back to where we came from.
+    if (!nearEnd || next || afterPick || !titleKey) return
+    Api.after(titleKey).then(setAfterPick).catch(() => setAfterPick({ card: null }))
+  }, [nearEnd, next, titleKey])   // eslint-disable-line react-hooks/exhaustive-deps
+  const showAfter = !next && !!afterPick?.card && (ended || (!!outro && posTicks >= outro.StartTicks))
+  // The end with nothing to suggest (no next episode, no "Continue with…"): back to where we came from.
   useEffect(() => {
-    if (!ended || held) return
-    if (next && !creditsDismissed) return
-    const t = setTimeout(() => (next ? playNext() : exit()), next ? 1500 : 2500)
+    if (!ended || held || next || (afterPick === null && titleKey) || afterPick?.card) return
+    const t = setTimeout(exit, 2500)
     return () => clearTimeout(t)
-  }, [ended, next, creditsDismissed, held])   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ended, next, held, afterPick])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const setVol = (v: number) => { setVolume(Math.min(1, Math.max(0, v))); if (v > 0) setMuted(false) }
 
@@ -1039,14 +1048,29 @@ export function PlayerPage({ itemId, params }: { itemId: string; params: URLSear
         <button className={`skip ${shown ? 'raised' : ''}`} onClick={() => { seek(skippable!.EndTicks / TICKS); wake() }}>{skipLabel}</button>
       )}
 
-      {/* Credits: watch them, or the next episode fills up and starts by itself. */}
+      {/* Credits: watch them, or go to the next episode (never by itself). */}
       {postPlay && !error && !sheet && (
         <div className={`postplay ${shown ? 'raised' : ''}`}>
           {!ended && <button className="pp-credits" onClick={() => setCreditsDismissed(true)}>{t('Watch the credits')}</button>}
           <button className="pp-next" onClick={playNext}>
-            <CreditsFill elapsed={creditsElapsed.current} running={(!paused || ended) && !held} />
             <span className="pp-label"><Icon name="play" size={26} />{t('Next episode')}</span>
           </button>
+        </div>
+      )}
+
+      {/* "Continue with…" (a movie's end, a show's finale). */}
+      {showAfter && afterPick?.card && !error && !sheet && (
+        <div className={`after ${shown ? 'raised' : ''}`}>
+          <div className="after-art">{(afterPick.card.backdrop ?? afterPick.card.thumb ?? afterPick.card.poster)
+            && <img src={image(afterPick.card.backdrop ?? afterPick.card.thumb ?? afterPick.card.poster)} alt="" />}</div>
+          <div className="after-body">
+            <div className="after-kicker">{afterPick.reason ?? t('Continue with')}</div>
+            <div className="after-title">{afterPick.card.title}</div>
+            <div className="after-buttons">
+              <button className="pp-next" onClick={() => playCard(afterPick.card!, true)}><span className="pp-label"><Icon name="play" size={24} />{t('Play')}</span></button>
+              <button className="pp-credits" onClick={exit}>{t('Back')}</button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1111,14 +1135,6 @@ function WallClock({ className }: { className: string }) {
 function EndsAt({ leftMs }: { leftMs: number }) {
   const now = useNow()
   return <span className="pc-ends">{t('Ends at {time}', { time: hhmm(new Date(now.getTime() + Math.max(0, leftMs))) })}</span>
-}
-
-/** The white of "Next episode" (10 s): a CSS animation started where the fill already was (it is drawn again when
- *  a panel closed over it), paused with the video. */
-function CreditsFill({ elapsed, running }: { elapsed: number; running: boolean }) {
-  const [delay] = useState(() => -elapsed)
-  return <span className="pp-fill" style={{ animationDuration: `${CREDITS_COUNTDOWN}s`, animationDelay: `${delay}ms`,
-    animationPlayState: running ? 'running' : 'paused' }} />
 }
 
 function VolumeSlider({ value, onChange, onMute, muted }: { value: number; onChange: (v: number) => void; onMute: () => void; muted: boolean }) {

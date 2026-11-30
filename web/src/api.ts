@@ -1,5 +1,5 @@
 // Session (profiles in this browser), Couchside API and direct Jellyfin calls.
-import type { Account, SubtitleSearch, LiveSession, PartyInfo, AdminRequest, CalendarEntry, Card, Details, Episode, Home, Issue, LetterboxdStatus, LibraryPage, Me, News, Prefs, Quality, SearchResult, StorageItem, Storage } from './types'
+import type { Account, SubtitleSearch, LiveSession, PartyInfo, AdminRequest, CalendarEntry, Card, Details, Episode, Home, Issue, LetterboxdStatus, LibraryPage, Me, News, Prefs, Quality, AfterPick, SearchResult, ServerLoadInfo, Stats, StatsOverview, StatsPeriod, StorageItem, Storage } from './types'
 import { decimal, locale, t } from './i18n'
 
 export interface Profile {
@@ -143,6 +143,16 @@ export const Api = {
     const [type, id] = key.split(':', 2)
     return type === 'jf' ? Promise.resolve([] as Card[]) : api<Card[]>(`/api/item/${type}/${id}/similar`)
   },
+  /** "Continue with…" at the end of a movie / a show's last episode (api features.after). */
+  after: (key: string) => {
+    const [type, id] = key.split(':', 2)
+    return type === 'jf' ? Promise.resolve({ card: null } as AfterPick) : api<AfterPick>(`/api/item/${type}/${id}/after`)
+  },
+  /** The YouTube trailer key, for the hover preview on computers. */
+  trailerKey: (key: string) => {
+    const [type, id] = key.split(':', 2)
+    return type === 'jf' ? Promise.resolve({ key: null }) : api<{ key: string | null }>(`/api/item/${type}/${id}/trailer`)
+  },
   quality: (key: string) => api<Quality[]>(`/api/quality/${encodeURIComponent(key)}`),
   /** A season's episodes from TMDB merged with the server's (missing ones included). */
   season: (tmdbId: number, season: number) => api<Episode[]>(`/api/item/tv/${tmdbId}/season/${season}`),
@@ -153,9 +163,11 @@ export const Api = {
   requests: () => api<Card[]>('/api/requests'),
   calendar: (days = 21) => api<CalendarEntry[]>(`/api/calendar?days=${days}`),
   random: () => api<Card>('/api/random'),
-  library: (type: string, sort: string, genre: string | null, start = 0, limit = 200, minRating: number | null = null, lb: string | null = null) =>
+  library: (type: string, sort: string, genre: string | null, start = 0, limit = 200, minRating: number | null = null, lb: string | null = null,
+    quality: string | null = null) =>
     api<LibraryPage>(`/api/library/${type}?sort=${sort}&start=${start}&limit=${limit}` +
-      (genre ? `&genre=${encodeURIComponent(genre)}` : '') + (minRating ? `&minRating=${minRating}` : '') + (lb ? `&lb=${lb}` : '')),
+      (genre ? `&genre=${encodeURIComponent(genre)}` : '') + (minRating ? `&minRating=${minRating}` : '') + (lb ? `&lb=${lb}` : '') +
+      (quality ? `&quality=${quality}` : '')),
   letterboxd: {
     status: () => api<LetterboxdStatus>('/api/letterboxd'),
     setUsername: (username: string | null) => api<LetterboxdStatus>('/api/letterboxd', { method: 'PUT', body: JSON.stringify({ username }) }),
@@ -208,6 +220,10 @@ export const Api = {
     end: (code: string) => api(`/api/party/${code}`, { method: 'DELETE' }),
   },
   myList: (key: string, present: boolean) => api(`/api/mylist/${encodeURIComponent(key)}`, { method: present ? 'PUT' : 'DELETE' }),
+  myListCards: () => api<Card[]>('/api/mylist'),
+  server: () => api<ServerLoadInfo>('/api/server'),
+  stats: (period: StatsPeriod, user?: string | null) => api<Stats>(`/api/stats?period=${period}${user ? '&user=' + user : ''}`),
+  statsOverview: (period: StatsPeriod) => api<StatsOverview>(`/api/admin/stats?period=${period}`),
 }
 
 /** "Ma liste" keys of the current profile (from the home page and title pages), shared by every button. */

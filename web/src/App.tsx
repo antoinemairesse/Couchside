@@ -10,6 +10,8 @@ import { DetailPage } from './pages/Detail'
 import { CalendarPage, RequestsPage, SettingsPage } from './pages/Other'
 import { PlayerPage } from './pages/Player'
 import { NewsPage } from './pages/News'
+import { MyListPage } from './pages/MyList'
+import { StatsPage } from './pages/Stats'
 import { AdminPage } from './pages/Admin'
 import { PartyPage } from './pages/Party'
 import { go } from './router'
@@ -35,12 +37,29 @@ class PageBoundary extends Component<{ children: ReactNode }, { error: string | 
 
 const path0 = (hash: string) => hash.split('?')[0]
 
+/** Where we are in this tab's history (history.state.idx: 0 = the page the app opened on), so a Back arrow shows only
+ *  when there is somewhere to go back to — the app installed on a phone or computer has no browser buttons. */
+let historyIdx = 0
+function stampHistory() {
+  const st = (history.state ?? {}) as { idx?: number }
+  if (typeof st.idx === 'number') { historyIdx = st.idx; return }
+  historyIdx += 1                 // a page opened anew (Back / Forward bring their own idx)
+  try { history.replaceState({ ...st, idx: historyIdx }, '') } catch { /* rate-limited */ }
+}
+const canGoBack = () => ((history.state as { idx?: number } | null)?.idx ?? 0) > 0
+const goBack = () => (canGoBack() ? history.back() : go('/'))
+
 function useHash() {
   const [hash, setHash] = useState(location.hash.slice(1) || '/')
   useEffect(() => {
+    if (typeof (history.state as { idx?: number } | null)?.idx !== 'number') {
+      try { history.replaceState({ ...(history.state ?? {}), idx: 0 }, '') } catch { /* rate-limited */ }
+    }
+    historyIdx = (history.state as { idx: number }).idx ?? 0
     // Back / forward: the page comes back where it was (its scroll is kept in the history entry); a new page starts
     // at the top. Pages render their data asynchronously, so the scroll is applied once the page is tall enough.
     const f = () => {
+      stampHistory()
       setHash(location.hash.slice(1) || '/')
       const target = (history.state as { scroll?: number } | null)?.scroll
       if (!target) { window.scrollTo(0, 0); return }
@@ -68,6 +87,7 @@ function useHash() {
 // The left menu (computers and tablets). Labels go through t() when shown.
 const RAIL: [string, string, IconName][] = [
   ['/search', 'Search', 'search'], ['/', 'Home', 'home'], ['/shows', 'Shows', 'tv'], ['/movies', 'Movies', 'movie'],
+  ['/my-list', 'My list', 'playlistCheck'],
   ['/requests', 'My requests', 'download'], ['/calendar', 'Calendar', 'calendar'], ['/notifications', 'Notifications', 'bell'],
   ['#random', 'Surprise me', 'shuffle'], ['/settings', 'Settings', 'settings'],
 ]
@@ -115,6 +135,12 @@ function Rail({ path }: { path: string }) {
     <nav className="rail" aria-label="Menu">
       <div className="rail-col">
         <a href="#/" className="rail-logo"><Logo height="calc(26 * var(--dp))" /></a>
+        {path !== '/' && canGoBack() && (
+          <button className="rail-item rail-back" onClick={goBack} aria-label={t('Back')}>
+            <span className="rail-icon"><Icon name="back" size="calc(26 * var(--dp))" /></span>
+            <span className="rail-label">{t('Back')}</span>
+          </button>
+        )}
         <a href="#/settings" className="rail-profile">
           <ProfileAvatar size="calc(36 * var(--dp))" />
           <span className="rail-label rail-name">{displayName(session.current?.name)}</span>
@@ -150,12 +176,14 @@ function useScrolled(limit = 40) {
 function PhoneBars({ path }: { path: string }) {
   const scrolled = useScrolled()
   const unseen = useUnseen()
-  const titlePage = path.startsWith('/title/')
+  // A Back arrow instead of the logo on every page that is not one of the bottom tabs: the app on the home screen
+  // has no browser Back button.
+  const back = path.startsWith('/title/') || (!TABS.some(([href]) => href === path) && canGoBack())
   return (
     <>
       <header className={`topbar ${scrolled ? 'solid' : ''}`}>
-        {titlePage
-          ? <button className="icon-btn topbar-back" aria-label={t('Back')} onClick={() => (history.length > 1 ? history.back() : go('/'))}>
+        {back
+          ? <button className="icon-btn topbar-back" aria-label={t('Back')} onClick={goBack}>
               <Icon name="back" size={26} /></button>
           : <a href="#/" className="topbar-logo" aria-label={t('Home')}><Logo height={22} /></a>}
         <div className="topbar-right">
@@ -229,6 +257,8 @@ function Pages() {
   else if (path === '/movies') page = <BrowsePage type="movie" />
   else if (path === '/shows') page = <BrowsePage type="tv" />
   else if (path === '/search') page = <SearchPage q={params.get('q') ?? ''} />
+  else if (path === '/my-list') page = <MyListPage />
+  else if (path === '/stats') page = <StatsPage key={params.get('user') ?? ''} user={params.get('user')} />
   else if (path === '/requests') page = <RequestsPage />
   else if (path === '/calendar') page = <CalendarPage />
   else if (path === '/settings') page = <SettingsPage onChange={rerender} />
